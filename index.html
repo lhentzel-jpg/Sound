@@ -422,12 +422,26 @@ const link = new CarlyLink(log, (pid, v, t, ms) => {
   }
 }, s => { $('stat').textContent = s; if (s !== 'Verbunden') { real.f.reset(); real.pedal = real.spd = real.tmp = null; } });
 setInterval(() => { $('hz').textContent = mode === 'real' ? real.count : '–'; real.count = 0; }, 1000);
+function describe(e) {
+  if (e === undefined || e === null) return 'Browser nennt keinen Grund';
+  if (typeof e !== 'object') return String(e);
+  return [e.name, e.message].filter(Boolean).join(': ') || JSON.stringify(e);
+}
 async function scan(all) {
+  link.device = null;
   $('err').textContent = '';
+  log('Version 2: Suche gestartet' + (all ? ' (alle Geräte)' : ''));
   if (!navigator.bluetooth) { $('err').textContent = 'Dieser Browser kann kein Bluetooth. Auf dem iPhone bitte die App „Bluefy“ verwenden (Safari geht nicht).'; return; }
   setMode('real');
   try { audio(); await link.choose(all); }
-  catch (e) { $('err').textContent = e.message; log('FEHLER: ' + e.message); link.close(); }
+  catch (e) {
+    const why = describe(e);
+    let avail = 'unbekannt';
+    try { avail = String(await navigator.bluetooth.getAvailability()); } catch (x) {}
+    $('err').textContent = (link.device ? 'Verbindung fehlgeschlagen: ' : 'Keine Geräteauswahl möglich: ') + why;
+    log('FEHLER (' + (link.device ? 'Verbindung' : 'Gerätesuche') + '): ' + why + ' | Bluetooth verfügbar: ' + avail + ' | ' + navigator.userAgent);
+    link.close();
+  }
 }
 $('scan').onclick = () => scan(false);
 $('scanAll').onclick = () => scan(true);
