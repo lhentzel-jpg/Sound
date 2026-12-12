@@ -1,0 +1,477 @@
+<!doctype html>
+<html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Carly Sound Bridge</title>
+<meta name="claude:search" content="Motorsound-App mit Demo-Modus. Man gibt virtuell Gas, wählt Soundprofile und regelt Bass und Aggressivität. Dunkles Cockpit mit grosser Drehzahlanzeige.">
+<style>
+:root{color-scheme:dark;--bg:#0e0f11;--card:#181a1e;--line:#2a2d33;--txt:#eef0f2;--mut:#8d939c;--red:#e0262f}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--txt);font:16px/1.4 -apple-system,system-ui,sans-serif}
+.app{max-width:460px;margin:0 auto;padding:calc(12px + env(safe-area-inset-top)) 16px 90px}
+.badge{display:block;text-align:center;padding:7px;border-radius:8px;font-weight:700;font-size:13px;letter-spacing:.08em;border:1px solid}
+.sim{color:#ffc24b;border-color:#ffc24b}.real{color:#4cd07d;border-color:#4cd07d}
+section{display:none}section.on{display:block}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px;margin-top:12px}
+.rpm{font-size:84px;font-weight:800;text-align:center;font-variant-numeric:tabular-nums;line-height:1.05}
+.mut{color:var(--mut);font-size:13px}.c{text-align:center}
+.bar{height:6px;background:var(--line);border-radius:3px;overflow:hidden;margin-top:8px}.bar i{display:block;height:100%;width:0;background:var(--red)}
+.row{display:flex;justify-content:space-between;gap:10px;padding:4px 0}
+button,select{font:inherit;color:var(--txt);background:var(--card);border:1px solid var(--line);border-radius:10px;padding:11px 12px;width:100%;margin-top:8px}
+button.pri{background:var(--red);border-color:var(--red);font-weight:700}
+#start{font-size:22px;padding:18px}
+#gas{touch-action:none;user-select:none;-webkit-user-select:none;padding:22px}
+label{display:block;margin-top:10px;font-size:14px}input[type=range]{width:100%;accent-color:var(--red)}
+nav{position:fixed;left:0;right:0;bottom:0;background:var(--card);border-top:1px solid var(--line);display:flex;padding-bottom:env(safe-area-inset-bottom)}
+nav button{border:0;border-radius:0;margin:0;font-size:13px;background:none;color:var(--mut)}nav button.on{color:var(--red);font-weight:700}
+pre{white-space:pre-wrap;word-break:break-all;font-size:11px;max-height:260px;overflow:auto;color:var(--mut)}
+.err{color:#ff7b81}
+details summary{cursor:pointer;padding:4px 0}
+</style>
+</head><body>
+<div class="app">
+<div id="badge" class="badge sim">SIMULATION – keine Fahrzeugdaten</div>
+<section id="drive" class="on">
+  <div class="card">
+    <div class="rpm" id="rpm">–</div><div class="mut c">U/min</div><div class="bar"><i id="rbar"></i></div>
+    <div class="row"><span>Geschwindigkeit</span><b id="spd">–</b></div>
+    <div class="row"><span>Gas / Last</span><b id="thr">–</b></div>
+    <div class="row"><span>Kühlwasser</span><b id="tmp">–</b></div>
+    <div class="row"><span>Carly-Adapter</span><b id="stat">Getrennt</b></div>
+    <div class="row"><span>Soundprofil</span><b id="pname"></b></div>
+    <div class="row"><span>Audioausgang</span><b>wählt das iPhone</b></div>
+  </div>
+  <button id="start" class="pri">Sound starten</button>
+  <label>Lautstärke<input type="range" data-k="volume" min="0" max="1" step="0.01"></label>
+  <div class="card" id="demoCtl">
+    <button id="gas">Gaspedal (gedrückt halten)</button>
+    <button id="auto">Automatische Probefahrt</button>
+  </div>
+</section>
+<section id="studio">
+  <div class="card"><label>Soundprofil<select id="profile"></select></label>
+    <div id="sliders"></div>
+    <details><summary>Erweiterte Einstellungen</summary><div id="adv"></div></details>
+    <button id="test" class="pri">Sound testen (Hochdrehen)</button>
+    <button id="save">Als eigenes Profil speichern</button>
+    <button id="reset">Profil zurücksetzen</button>
+    <div class="mut" id="saved"></div>
+  </div>
+</section>
+<section id="conn">
+  <div class="card">
+    <div id="err" class="err"></div>
+    <button id="scan" class="pri">Carly-Adapter suchen</button>
+    <button id="scanAll">Alle Bluetooth-Geräte zeigen</button>
+    <button id="disc">Trennen / zurück zur Simulation</button>
+    <div class="row"><span>Messwerte pro Sekunde</span><b id="hz">–</b></div>
+    <div class="row"><span>Antwortzeit</span><b id="lat">–</b></div>
+  </div>
+  <div class="card"><b>Protokoll</b><button id="copy">Protokoll kopieren</button><pre id="log"></pre></div>
+</section>
+<section id="set">
+  <div class="card">
+    <label>Maximale Ausgabe (Schutz)<input type="range" data-k="limit" min="0.2" max="0.95" step="0.01"></label>
+    <label><input type="checkbox" id="awake" checked> Bildschirm anlassen (Sound stoppt sonst beim Sperren)</label>
+    <p class="mut">Audioausgang: Im Kontrollzentrum des iPhones Autoradio, CarPlay oder AUX wählen. Lautstärke am Radio vorsichtig erhöhen, Warnsignale müssen hörbar bleiben. Nicht während der Fahrt bedienen.</p>
+    <p class="mut">Verbinden: Zuerst die Carly-App vollständig schliessen. Den Adapter nicht in den iOS-Bluetooth-Einstellungen koppeln.</p>
+  </div>
+</section>
+</div>
+<nav><button data-s="drive" class="on">Fahren</button><button data-s="studio">Soundstudio</button><button data-s="conn">Verbindung</button><button data-s="set">Einstellungen</button></nav>
+<script id="dsp">
+// Motorsound-Synthese (selbst erzeugt, keine Samples). Laeuft im AudioWorklet, im Fallback und im Test.
+class EngineDSP {
+  constructor(sr) {
+    this.sr = sr; this.phase = 0; this.rpm = 850; this.thr = 0; this.gain = 0;
+    this.t = { rpm: 850, thr: 0, on: 0 };
+    this.p = EngineDSP.defaults();
+    this.pulses = []; this.seed = 1;
+    this.res = [0,1,2].map(() => ({ x1:0,x2:0,y1:0,y2:0,b0:0,a1:0,a2:0 }));
+    this.lp1 = 0; this.lp2 = 0; this.low = 0; this.dc = 0; this.dcx = 0; this.nz = 0;
+    this.setProfile(this.p);
+  }
+  static defaults() {
+    return { cyl:4, fire:[0,.25,.5,.75], amp:[1,.93,.98,.9], res:[62,128,310], resG:[1.0,.7,.3],
+      sub:.55, half:.22, noise:.12, rough:.10, bright:1, bass:.7, intensity:.65, aggr:.35, volume:.6, limit:.8,
+      depth:.6, rpmReact:.6, thrReact:.6, thrCurve:1, smooth:.5, idle:.4, maxRpm:6000, cLow:1, cMid:1, cHigh:1 };
+  }
+  setProfile(p) {
+    this.p = Object.assign(EngineDSP.defaults(), p);
+    this.res.forEach((r, i) => {
+      const f = this.p.res[i] * (1.45 - 0.75 * this.p.depth), w = 2 * Math.PI * f / this.sr;
+      const al = Math.sin(w) / (2 * 2.2), a0 = 1 + al;
+      r.b0 = al / a0; r.a1 = -2 * Math.cos(w) / a0; r.a2 = (1 - al) / a0;
+    });
+  }
+  rnd() { this.seed = (this.seed * 16807) % 2147483647; return this.seed / 1073741823.5 - 1; }
+  curve(rpm) { // individuelle RPM-Kurve: Tonhoehen-Faktor bei 1000 / 3500 / 6000
+    const p = this.p;
+    if (rpm <= 1000) return p.cLow;
+    if (rpm <= 3500) return p.cLow + (p.cMid - p.cLow) * (rpm - 1000) / 2500;
+    return p.cMid + (p.cHigh - p.cMid) * Math.min(1, (rpm - 3500) / 2500);
+  }
+  render(out) {
+    const p = this.p, sr = this.sr, n = out.length, dt = n / sr;
+    const tauR = (0.03 + 0.25 * (1 - p.rpmReact)) * (0.6 + p.smooth);
+    const tauT = 0.03 + 0.3 * (1 - p.thrReact);
+    const rpm0 = this.rpm, thr0 = this.thr;
+    const goal = Math.min(this.t.rpm, p.maxRpm);
+    this.rpm += (goal - this.rpm) * (1 - Math.exp(-dt / tauR));
+    this.thr += (Math.pow(this.t.thr, p.thrCurve) - this.thr) * (1 - Math.exp(-dt / tauT));
+    for (let i = 0; i < n; i++) {
+      const k = i / n;
+      const rpm = rpm0 + (this.rpm - rpm0) * k, th = thr0 + (this.thr - thr0) * k;
+      const x = Math.min(1, Math.max(0, (rpm - 800) / 5200));
+      const cyc = Math.max(5, rpm * this.curve(rpm) / 120); // Arbeitsspiele pro Sekunde
+      const prev = this.phase;
+      this.phase += cyc / sr;
+      const wrapped = this.phase >= 1;
+      if (wrapped) this.phase -= 1;
+      for (let c = 0; c < p.cyl; c++) {
+        const f = p.fire[c];
+        const hit = wrapped ? (f > prev || f <= this.phase) : (f > prev && f <= this.phase);
+        if (hit) {
+          const jit = 1 + this.rnd() * p.rough * (1.4 - x);
+          this.pulses.push({ age:0, a:p.amp[c] * jit, len: sr / (cyc * p.cyl) });
+        }
+      }
+      let ex = 0;
+      for (let j = this.pulses.length - 1; j >= 0; j--) {
+        const q = this.pulses[j], u = q.age / q.len;
+        if (u > 2.2) { this.pulses.splice(j, 1); continue; }
+        const env = Math.min(1, u * (10 + 30 * p.aggr)) * Math.exp(-u * (3 + 2 * p.aggr));
+        ex += q.a * env; q.age++;
+      }
+      this.nz += 0.18 * (this.rnd() - this.nz);
+      const burn = ex * (1 + this.nz * p.noise * (2 + 3 * th + 2 * p.aggr));
+      // Gleichanteil entfernen
+      this.dc = burn - this.dcx + 0.995 * this.dc; this.dcx = burn;
+      let y = this.dc * 0.45;
+      for (let r = 0; r < 3; r++) {
+        const f = this.res[r];
+        const o = f.b0 * (this.dc - f.x2) - f.a1 * f.y1 - f.a2 * f.y2;
+        f.x2 = f.x1; f.x1 = this.dc; f.y2 = f.y1; f.y1 = o;
+        y += o * p.resG[r] * 2.4;
+      }
+      const w = 2 * Math.PI * this.phase;
+      y += Math.sin(w * p.cyl) * p.sub * (0.25 + 0.35 * p.bass) * (1 - 0.5 * x);
+      y += Math.sin(w * p.cyl / 2) * p.half * (0.2 + 0.4 * p.depth);
+      y += this.nz * p.noise * th * (0.3 + x); // Ansauggeraeusch
+      const drive = 0.8 + p.aggr * (1.5 + 3 * x) + th * p.intensity * 1.5;
+      y = Math.tanh(y * drive) / Math.tanh(drive * 0.8 + 0.4);
+      const cut = (220 + 2600 * x + 1500 * th + 1800 * p.aggr) * p.bright * (1.5 - p.depth);
+      const a = 1 - Math.exp(-2 * Math.PI * Math.min(cut, sr * 0.4) / sr);
+      this.lp1 += a * (y - this.lp1); this.lp2 += a * (this.lp1 - this.lp2);
+      this.low += (2 * Math.PI * 120 / sr) * (this.lp2 - this.low);
+      let z = this.lp2 + this.low * p.bass * 1.4;
+      const load = (0.42 + 0.58 * th * (0.4 + 0.6 * p.intensity)) * (0.8 + 0.3 * x);
+      const idle = x < 0.08 ? 0.6 + 0.8 * p.idle : 1;
+      const target = this.t.on * p.volume * load * idle;
+      this.gain += (target - this.gain) * (1 - Math.exp(-1 / (sr * 0.06)));
+      z = Math.tanh(z * 0.9) * this.gain;
+      out[i] = Math.max(-p.limit, Math.min(p.limit, z));
+    }
+  }
+}
+
+</script>
+<script>
+// Nur-Lese-Zugriff: Jeder Befehl wird gegen diese Liste geprueft. Keine Schreib-/Codierbefehle moeglich.
+const ALLOWED = /^(ATZ|ATI|AT@1|ATE0|ATL0|ATS0|ATH0|ATTP0|ATSP0|ATDPN|ATRV|01(00|20|40|04|05|0C|0D|11|49)1?)$/;
+function parsePid(resp, pid) {
+  const need = { '0C':2, '0D':1, '11':1, '49':1, '05':1, '04':1, '00':4, '20':4, '40':4 }[pid];
+  for (const raw of resp.split(/[\r\n]+/)) {
+    const l = raw.replace(/[\s>]/g, '').toUpperCase();
+    if (!/^[0-9A-F]+$/.test(l) || !l.startsWith('41' + pid)) continue;
+    const b = l.slice(4).match(/../g) || [];
+    if (b.length >= need) return b.slice(0, need).map(h => parseInt(h, 16));
+  }
+  return null;
+}
+const DECODE = {
+  '0C': b => (b[0] * 256 + b[1]) / 4, '0D': b => b[0], '05': b => b[0] - 40,
+  '11': b => b[0] / 2.55, '49': b => b[0] / 2.55, '04': b => b[0] / 2.55
+};
+function supported(base, bytes) {
+  const s = new Set(); let v = bytes.reduce((a, x) => a * 256 + x, 0);
+  for (let i = 0; i < 32; i++) if (Math.floor(v / 2 ** (31 - i)) % 2) s.add((base + i + 1).toString(16).toUpperCase().padStart(2, '0'));
+  return s;
+}
+// Glaettet und extrapoliert die Drehzahl zwischen zwei Messwerten (max. 150 ms voraus)
+class RpmFilter {
+  constructor() { this.reset(); }
+  reset() { this.v = null; this.t = 0; this.slope = 0; this.rejected = null; }
+  push(v, t) {
+    if (!(v >= 0 && v <= 8000)) return false;
+    if (this.v !== null) {
+      const d = Math.max(0.02, (t - this.t) / 1000), s = (v - this.v) / d;
+      if (Math.abs(s) > 15000 && this.rejected === null) { this.rejected = v; return false; } // einzelner Ausreisser
+      this.slope = d < 1 ? this.slope * 0.4 + s * 0.6 : 0;
+    }
+    this.rejected = null; this.v = v; this.t = t; return true;
+  }
+  value(t) {
+    if (this.v === null || t - this.t > 1200) return null; // veraltet: nie eingefrorene Drehzahl verwenden
+    const a = Math.min(0.15, (t - this.t) / 1000);
+    return Math.max(0, Math.min(8000, this.v + this.slope * a * 0.7));
+  }
+}
+class CarlyLink {
+  // Service/Characteristic stammen aus Drittquellen (OsmAnd-Issue #21441, obdentic), nicht von Carly.
+  static SERVICE = 0xffe0;
+  static CHAR = 0xffe1;
+  constructor(log, onData, onStatus) {
+    this.log = log; this.onData = onData; this.onStatus = onStatus;
+    this.buf = ''; this.waiter = null; this.running = false; this.wanted = false; this.device = null;
+  }
+  async choose(all) {
+    const o = all ? { acceptAllDevices: true, optionalServices: [CarlyLink.SERVICE] }
+      : { filters: [{ namePrefix: 'Carly' }], optionalServices: [CarlyLink.SERVICE] };
+    this.device = await navigator.bluetooth.requestDevice(o);
+    this.log('Gerät gewählt: ' + this.device.name);
+    this.device.addEventListener('gattserverdisconnected', () => this.lost());
+    this.wanted = true;
+    await this.open();
+  }
+  async open() {
+    this.onStatus('Verbinde …');
+    const g = await this.device.gatt.connect();
+    let svc;
+    try { svc = await g.getPrimaryService(CarlyLink.SERVICE); }
+    catch (e) { throw new Error('Der erwartete Bluetooth-Dienst FFE0 fehlt. Dieses Gerät spricht nicht wie angenommen.'); }
+    this.ch = await svc.getCharacteristic(CarlyLink.CHAR);
+    const pr = this.ch.properties;
+    this.log(`FFE1: write=${pr.write} writeNoResp=${pr.writeWithoutResponse} notify=${pr.notify}`);
+    await this.ch.startNotifications();
+    this.ch.oncharacteristicvaluechanged = e => this.rx(e.target.value);
+    await this.init();
+    this.running = true; this.loop();
+  }
+  rx(view) {
+    this.buf += new TextDecoder().decode(view);
+    const i = this.buf.indexOf('>');
+    if (i >= 0 && this.waiter) { const r = this.buf.slice(0, i); this.buf = ''; const w = this.waiter; this.waiter = null; w(r); }
+  }
+  async send(cmd, ms = 1500) {
+    if (!ALLOWED.test(cmd)) throw new Error('Befehl gesperrt: ' + cmd);
+    this.buf = '';
+    const data = new TextEncoder().encode(cmd + '\r');
+    let timer;
+    const reply = new Promise((res, rej) => {
+      this.waiter = r => { clearTimeout(timer); res(r); };
+      timer = setTimeout(() => { this.waiter = null; rej(new Error('Keine Antwort auf ' + cmd)); }, ms);
+    });
+    reply.catch(() => {});
+    if (this.ch.properties.writeWithoutResponse) await this.ch.writeValueWithoutResponse(data);
+    else await this.ch.writeValue(data);
+    return reply;
+  }
+  async init() {
+    const say = async (c, ms) => { const r = await this.send(c, ms); this.log(c + ' → ' + r.trim().replace(/[\r\n]+/g, ' | ')); return r; };
+    await say('ATZ', 5000);
+    for (const c of ['ATE0', 'ATL0', 'ATS0', 'ATH0', 'ATI', 'AT@1']) await say(c);
+    if ((await say('ATTP0')).includes('?')) await say('ATSP0'); // TP0 speichert nichts im Adapter
+    const first = parsePid(await say('0100', 12000), '00');
+    if (!first) throw new Error('Adapter antwortet, aber das Auto nicht. Zündung einschalten bzw. Motor starten.');
+    let sup = supported(0, first);
+    for (const [pid, base] of [['20', 32], ['40', 64]]) {
+      if (!sup.has(pid)) break;
+      const b = parsePid(await say('01' + pid, 4000), pid);
+      if (b) sup = new Set([...sup, ...supported(base, b)]);
+    }
+    if (!sup.has('0C')) throw new Error('Das Steuergerät meldet keine Drehzahl (PID 010C).');
+    this.sup = sup;
+    this.pedal = sup.has('49') ? '49' : sup.has('11') ? '11' : sup.has('04') ? '04' : null;
+    this.log('Gasquelle: PID 01' + this.pedal);
+    // "1" = nur eine Antwort abwarten (schneller), falls der Adapter das versteht
+    this.suffix = parsePid(await say('010C1'), '0C') ? '1' : '';
+    this.onStatus('Verbunden');
+  }
+  async loop() {
+    const slow = ['0D', '05', '04'].filter(p => this.sup.has(p));
+    let n = 0, s = 0, errors = 0;
+    while (this.running) {
+      let pid = n % 2 === 0 || !this.pedal ? '0C' : this.pedal;
+      if (n % 12 === 11 && slow.length) pid = slow[s++ % slow.length];
+      n++;
+      try {
+        const t0 = performance.now();
+        const b = parsePid(await this.send('01' + pid + this.suffix), pid);
+        if (b) { errors = 0; this.onData(pid, DECODE[pid](b), performance.now(), performance.now() - t0); }
+        else errors++;
+      } catch (e) { errors++; this.log(e.message); }
+      if (errors > 8) { this.log('Zu viele Fehler, Verbindung wird neu aufgebaut'); this.device.gatt.disconnect(); break; }
+    }
+  }
+  async lost() {
+    this.running = false; this.waiter = null;
+    if (!this.wanted || this.retrying) return;
+    this.retrying = true; this.onStatus('Verbindung verloren');
+    for (let i = 1; i <= 6 && this.wanted; i++) {
+      await new Promise(r => setTimeout(r, i * 1000));
+      try { await this.open(); this.retrying = false; return; } catch (e) { this.log('Neuversuch ' + i + ': ' + e.message); }
+    }
+    this.retrying = false; this.onStatus('Getrennt');
+  }
+  close() { this.wanted = false; this.running = false; if (this.device && this.device.gatt.connected) this.device.gatt.disconnect(); this.onStatus('Getrennt'); }
+}
+
+const $ = id => document.getElementById(id);
+const store = { get(k) { try { return JSON.parse(localStorage.getItem(k)); } catch (e) { return null; } },
+  set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); return true; } catch (e) { return false; } } };
+const PROFILES = {
+  deep: { name:'Deep Sport', cyl:4, fire:[0,.25,.5,.75], amp:[1,.93,.98,.9], res:[58,116,280], resG:[1.2,.7,.25], sub:.7, half:.3, noise:.1, rough:.09, bright:.8, bass:.8, aggr:.3, depth:.7 },
+  v6:   { name:'V6 Sport', cyl:6, fire:[0,.167,.333,.5,.667,.833], amp:[1,.82,.97,.8,.99,.84], res:[85,210,620], resG:[.8,1,.55], sub:.35, half:.18, noise:.13, rough:.07, bright:1.15, bass:.6, aggr:.45, depth:.5 },
+  v8:   { name:'V8 Performance', cyl:8, fire:[0,.125,.25,.375,.5,.625,.75,.875], amp:[1,.45,.9,.95,.4,1,.5,.55], res:[50,98,390], resG:[1.3,1,.35], sub:.4, half:.5, noise:.16, rough:.2, bright:.95, bass:.85, aggr:.5, depth:.65 },
+  custom: { name:'Custom' }
+};
+const SLIDERS = [['bass','Bass'],['intensity','Klangintensität'],['aggr','Aggressivität'],['rpmReact','Drehzahlreaktion'],['thrReact','Gasreaktion'],['depth','Klangtiefe']];
+const ADV = [['idle','Leerlaufcharakter',0,1],['rough','Leerlauf-Unruhe',0,.4],['maxRpm','Maximale Sounddrehzahl',3000,7000],['thrCurve','Gasannahme (kleiner = direkter)',.4,2.5],['smooth','Sanfte Übergänge',0,1],['cLow','RPM-Kurve: Tonhöhe unten',.6,1.4],['cMid','RPM-Kurve: Tonhöhe Mitte',.6,1.4],['cHigh','RPM-Kurve: Tonhöhe oben',.6,1.4]];
+const edits = store.get('csb.edits') || {}, global_ = Object.assign({ volume:.6, limit:.8, profile:'deep' }, store.get('csb.global') || {});
+if (!PROFILES[global_.profile]) global_.profile = 'deep';
+let P;
+function build() {
+  P = Object.assign(EngineDSP.defaults(), PROFILES[global_.profile], edits[global_.profile], { volume:global_.volume, limit:global_.limit });
+  $('pname').textContent = PROFILES[global_.profile].name;
+  document.querySelectorAll('input[data-k]').forEach(i => i.value = P[i.dataset.k]);
+  node && node.profile(P);
+}
+function slider(box, k, label, min, max) {
+  const l = document.createElement('label'); l.textContent = label;
+  const i = document.createElement('input'); Object.assign(i, { type:'range', min, max, step:(max - min) / 100 }); i.dataset.k = k;
+  l.appendChild(i); $(box).appendChild(l);
+}
+SLIDERS.forEach(s => slider('sliders', s[0], s[1], 0, 1));
+ADV.forEach(s => slider('adv', ...s));
+for (const k in PROFILES) $('profile').add(new Option(PROFILES[k].name, k));
+$('profile').value = global_.profile;
+$('profile').onchange = e => { global_.profile = e.target.value; store.set('csb.global', global_); build(); };
+document.addEventListener('input', e => {
+  const k = e.target.dataset && e.target.dataset.k; if (!k) return;
+  const v = +e.target.value;
+  if (k === 'volume' || k === 'limit') { global_[k] = v; store.set('csb.global', global_); }
+  else (edits[global_.profile] = edits[global_.profile] || {})[k] = v;
+  build();
+});
+$('save').onclick = () => {
+  if (global_.profile !== 'custom') { edits.custom = Object.assign({}, PROFILES[global_.profile], edits[global_.profile]); delete edits.custom.name; global_.profile = 'custom'; $('profile').value = 'custom'; }
+  const ok = store.set('csb.edits', edits) && store.set('csb.global', global_);
+  $('saved').textContent = ok ? 'Gespeichert auf diesem iPhone.' : 'Speichern ist in diesem Browser nicht möglich.';
+  build();
+};
+$('reset').onclick = () => { delete edits[global_.profile]; store.set('csb.edits', edits); build(); };
+
+/* ---------- Audio ---------- */
+let ac, node, on = false;
+async function audio() {
+  if (ac) { await ac.resume(); return; }
+  try { if (navigator.audioSession) navigator.audioSession.type = 'playback'; } catch (e) {}
+  ac = new (window.AudioContext || window.webkitAudioContext)({ latencyHint:'interactive' });
+  ac.resume();
+  const comp = ac.createDynamicsCompressor(); comp.threshold.value = -10; comp.ratio.value = 6; comp.connect(ac.destination);
+  try {
+    const code = $('dsp').textContent + `
+      registerProcessor('engine', class extends AudioWorkletProcessor {
+        constructor(){super();this.d=new EngineDSP(sampleRate);this.port.onmessage=e=>{if(e.data.p)this.d.setProfile(e.data.p);else Object.assign(this.d.t,e.data.t);};}
+        process(i,o){this.d.render(o[0][0]);for(let c=1;c<o[0].length;c++)o[0][c].set(o[0][0]);return true;}
+      });`;
+    await ac.audioWorklet.addModule(URL.createObjectURL(new Blob([code], { type:'application/javascript' })));
+    const w = new AudioWorkletNode(ac, 'engine', { numberOfInputs:0, outputChannelCount:[2] });
+    w.connect(comp);
+    node = { profile: p => w.port.postMessage({ p }), target: t => w.port.postMessage({ t }) };
+  } catch (e) {
+    const d = new EngineDSP(ac.sampleRate), s = ac.createScriptProcessor(1024, 0, 1);
+    s.onaudioprocess = ev => d.render(ev.outputBuffer.getChannelData(0));
+    s.connect(comp);
+    node = { keep: s, profile: p => d.setProfile(p), target: t => Object.assign(d.t, t) };
+    log('AudioWorklet nicht verfügbar, Ersatzverfahren aktiv');
+  }
+  node.profile(P);
+}
+let wake = null;
+async function keepAwake(v) {
+  try { if (v && $('awake').checked) wake = await navigator.wakeLock.request('screen'); else if (wake) { await wake.release(); wake = null; } } catch (e) {}
+  try { navigator.bluetooth.setScreenDimEnabled(v && $('awake').checked); } catch (e) {}
+}
+async function setOn(v) {
+  if (v) await audio();
+  on = v; $('start').textContent = v ? 'Sound stoppen' : 'Sound starten'; keepAwake(v);
+}
+$('start').onclick = () => setOn(!on);
+
+/* ---------- Daten: Simulation und Echtbetrieb sind getrennte Quellen ---------- */
+let mode = 'sim';
+const real = { f:new RpmFilter(), spd:null, pedal:null, pedalT:0, tmp:null, min:100, max:0, count:0 };
+const sim = { rpm:850, spd:0, pedal:0, held:false, auto:false, t:0, testUntil:0 };
+const lines = [];
+function log(m) { lines.push(new Date().toLocaleTimeString('de-CH') + ' ' + m); if (lines.length > 300) lines.shift(); $('log').textContent = lines.join('\n'); }
+function setMode(m) {
+  mode = m; real.f.reset(); Object.assign(real, { spd:null, pedal:null, tmp:null, min:100, max:0 });
+  sim.auto = sim.held = false; sim.testUntil = 0;
+  $('badge').textContent = m === 'sim' ? 'SIMULATION – keine Fahrzeugdaten' : 'ECHTBETRIEB – Daten vom Fahrzeug';
+  $('badge').className = 'badge ' + (m === 'sim' ? 'sim' : 'real');
+  $('demoCtl').style.display = m === 'sim' ? '' : 'none';
+}
+const link = new CarlyLink(log, (pid, v, t, ms) => {
+  real.count++; $('lat').textContent = Math.round(ms) + ' ms';
+  if (pid === '0C') real.f.push(v, t);
+  else if (pid === '0D') real.spd = v;
+  else if (pid === '05') real.tmp = v;
+  if (pid === link.pedal) { // Ruhe- und Vollgaswert automatisch lernen
+    real.min = Math.min(real.min, v); real.max = Math.max(real.max, v, real.min + 45);
+    real.pedal = Math.max(0, Math.min(1, (v - real.min) / (real.max - real.min))); real.pedalT = t;
+  }
+}, s => { $('stat').textContent = s; if (s !== 'Verbunden') { real.f.reset(); real.pedal = real.spd = real.tmp = null; } });
+setInterval(() => { $('hz').textContent = mode === 'real' ? real.count : '–'; real.count = 0; }, 1000);
+async function scan(all) {
+  $('err').textContent = '';
+  if (!navigator.bluetooth) { $('err').textContent = 'Dieser Browser kann kein Bluetooth. Auf dem iPhone bitte die App „Bluefy“ verwenden (Safari geht nicht).'; return; }
+  setMode('real');
+  try { audio(); await link.choose(all); }
+  catch (e) { $('err').textContent = e.message; log('FEHLER: ' + e.message); link.close(); }
+}
+$('scan').onclick = () => scan(false);
+$('scanAll').onclick = () => scan(true);
+$('disc').onclick = () => { link.close(); setMode('sim'); $('err').textContent = ''; };
+$('copy').onclick = async () => { try { await navigator.clipboard.writeText(lines.join('\n')); $('copy').textContent = 'Kopiert'; } catch (e) { $('copy').textContent = 'Bitte Text unten markieren'; } };
+const gas = $('gas'), press = v => e => { e.preventDefault(); sim.held = v; sim.auto = false; };
+gas.addEventListener('pointerdown', press(true));
+['pointerup','pointercancel','pointerleave'].forEach(ev => gas.addEventListener(ev, press(false)));
+$('auto').onclick = () => { sim.auto = !sim.auto; sim.t = 0; };
+$('test').onclick = async () => {
+  if (mode !== 'sim') { $('saved').textContent = 'Test nur in der Simulation möglich.'; return; }
+  await setOn(true); sim.testUntil = performance.now() + 5000;
+};
+document.querySelectorAll('nav button').forEach(b => b.onclick = () => {
+  document.querySelectorAll('nav button, section').forEach(x => x.classList.remove('on'));
+  b.classList.add('on'); $(b.dataset.s).classList.add('on'); window.scrollTo(0, 0);
+});
+let last = performance.now();
+function tick() {
+  const now = performance.now(), dt = Math.min(.2, (now - last) / 1000); last = now;
+  let rpm, pedal, spd, tmp = null;
+  if (mode === 'sim') {
+    let p = sim.held ? 1 : 0;
+    if (sim.auto) { sim.t += dt; p = sim.t % 14 < 9 ? .75 : 0; }
+    if (now < sim.testUntil) p = sim.testUntil - now > 2000 ? 1 : 0;
+    sim.pedal = p;
+    sim.rpm += (p > 0 ? p * (6300 - sim.rpm) * .55 : -(sim.rpm - 850) * .9) * dt;
+    if (sim.auto && sim.rpm > 5400 && p > 0) sim.rpm = 3400; // Schaltvorgang
+    sim.spd = Math.max(0, sim.spd + (p * 22 - 2 - sim.spd * .08) * dt);
+    rpm = sim.rpm; pedal = sim.pedal; spd = sim.spd;
+  } else {
+    rpm = real.f.value(now); spd = real.spd; tmp = real.tmp;
+    pedal = now - real.pedalT < 1500 ? real.pedal : 0;
+  }
+  const live = rpm !== null && rpm > 200;
+  node && node.target({ rpm: live ? rpm : 850, thr: live ? pedal || 0 : 0, on: on && live ? 1 : 0 });
+  $('rpm').textContent = rpm === null ? '–' : Math.round(rpm / 10) * 10;
+  $('rbar').style.width = Math.min(100, (rpm || 0) / 65) + '%';
+  $('spd').textContent = spd === null ? '–' : Math.round(spd) + ' km/h';
+  $('thr').textContent = pedal === null ? '–' : Math.round(pedal * 100) + ' %';
+  $('tmp').textContent = tmp === null ? '–' : tmp + ' °C' + (tmp < 60 ? ' (kalt, schonen)' : '');
+}
+setInterval(tick, 30);
+build();
+
+</script>
+</body></html>
