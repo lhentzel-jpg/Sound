@@ -217,8 +217,8 @@ class RpmFilter {
 }
 class CarlyLink {
   // Service/Characteristic stammen aus Drittquellen (OsmAnd-Issue #21441, obdentic), nicht von Carly.
-  static SERVICE = 0xffe0;
-  static CHAR = 0xffe1;
+  static SERVICE = '0000ffe0-0000-1000-8000-00805f9b34fb';
+  static CHAR = '0000ffe1-0000-1000-8000-00805f9b34fb';
   constructor(log, onData, onStatus) {
     this.log = log; this.onData = onData; this.onStatus = onStatus;
     this.buf = ''; this.waiter = null; this.running = false; this.wanted = false; this.device = null;
@@ -430,10 +430,10 @@ function describe(e) {
 async function scan(all) {
   link.device = null;
   $('err').textContent = '';
-  log('Version 2: Suche gestartet' + (all ? ' (alle Geräte)' : ''));
+  log('Version 3: Suche gestartet' + (all ? ' (alle Geräte)' : ''));
   if (!navigator.bluetooth) { $('err').textContent = 'Dieser Browser kann kein Bluetooth. Auf dem iPhone bitte die App „Bluefy“ verwenden (Safari geht nicht).'; return; }
   setMode('real');
-  try { audio(); await link.choose(all); }
+  try { await link.choose(all); }
   catch (e) {
     const why = describe(e);
     let avail = 'unbekannt';
