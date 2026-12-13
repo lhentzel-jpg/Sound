@@ -228,7 +228,7 @@ class CarlyLink {
       : { filters: [{ namePrefix: 'Carly' }], optionalServices: [CarlyLink.SERVICE] };
     this.device = await navigator.bluetooth.requestDevice(o);
     this.log('Gerät gewählt: ' + this.device.name);
-    this.device.addEventListener('gattserverdisconnected', () => this.lost());
+    this.device.addEventListener('gattserverdisconnected', () => { this.log('Bluetooth-Verbindung wurde getrennt'); this.lost(); });
     this.wanted = true;
     await this.open();
   }
@@ -241,12 +241,36 @@ class CarlyLink {
     this.ch = await svc.getCharacteristic(CarlyLink.CHAR);
     const pr = this.ch.properties;
     this.log(`FFE1: write=${pr.write} writeNoResp=${pr.writeWithoutResponse} notify=${pr.notify}`);
-    await this.ch.startNotifications();
     this.ch.oncharacteristicvaluechanged = e => this.rx(e.target.value);
+    await this.ch.startNotifications();
+    await new Promise(r => setTimeout(r, 800));
+    await this.probe(svc);
     await this.init();
     this.running = true; this.loop();
   }
+  // Findet heraus, auf welche Sendeart der Adapter antwortet. Nur Abfragen aus der Erlaubt-Liste.
+  async probe(svc) {
+    this.probing = true;
+    const pr = this.ch.properties, modes = [];
+    if (pr.writeWithoutResponse) modes.push('ohne Bestätigung');
+    if (pr.write) modes.push('mit Bestätigung');
+    for (const mode of modes) for (const cmd of ['ATI', 'ATZ', 'AT@1']) {
+      this.mode = mode; this.log('Test: ' + cmd + ' ' + mode);
+      try {
+        const r = await this.send(cmd, 3000);
+        this.log('Antwort: ' + r.trim().replace(/[\r\n]+/g, ' | '));
+        this.probing = false; return;
+      } catch (e) { this.log(String(e && e.message || e)); }
+    }
+    this.probing = false;
+    try {
+      for (const c of await svc.getCharacteristics())
+        this.log('Merkmal ' + c.uuid + ': ' + ['read','write','writeWithoutResponse','notify','indicate'].filter(k => c.properties[k]).join(','));
+    } catch (e) { this.log('Merkmale nicht lesbar'); }
+    throw new Error('Der Adapter antwortet auf keine Sendeart. Bitte Protokoll schicken.');
+  }
   rx(view) {
+    if (this.probing) this.log('Empfangen: ' + [...new Uint8Array(view.buffer, view.byteOffset, view.byteLength)].map(b => b.toString(16).padStart(2, '0')).join(' '));
     this.buf += new TextDecoder().decode(view);
     const i = this.buf.indexOf('>');
     if (i >= 0 && this.waiter) { const r = this.buf.slice(0, i); this.buf = ''; const w = this.waiter; this.waiter = null; w(r); }
@@ -261,7 +285,8 @@ class CarlyLink {
       timer = setTimeout(() => { this.waiter = null; rej(new Error('Keine Antwort auf ' + cmd)); }, ms);
     });
     reply.catch(() => {});
-    if (this.ch.properties.writeWithoutResponse) await this.ch.writeValueWithoutResponse(data);
+    if (this.mode === 'ohne Bestätigung') await this.ch.writeValueWithoutResponse(data);
+    else if (this.ch.writeValueWithResponse) await this.ch.writeValueWithResponse(data);
     else await this.ch.writeValue(data);
     return reply;
   }
@@ -430,7 +455,7 @@ function describe(e) {
 async function scan(all) {
   link.device = null;
   $('err').textContent = '';
-  log('Version 3: Suche gestartet' + (all ? ' (alle Geräte)' : ''));
+  log('Version 4: Suche gestartet' + (all ? ' (alle Geräte)' : ''));
   if (!navigator.bluetooth) { $('err').textContent = 'Dieser Browser kann kein Bluetooth. Auf dem iPhone bitte die App „Bluefy“ verwenden (Safari geht nicht).'; return; }
   setMode('real');
   try { await link.choose(all); }
