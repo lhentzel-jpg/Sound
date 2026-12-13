@@ -62,6 +62,7 @@ details summary{cursor:pointer;padding:4px 0}
     <button id="scan" class="pri">Carly-Adapter suchen</button>
     <button id="scanAll">Alle Bluetooth-Geräte zeigen</button>
     <button id="disc">Trennen / zurück zur Simulation</button>
+    <button id="forget">Gespeicherten Verbindungsweg vergessen</button>
     <div class="row"><span>Messwerte pro Sekunde</span><b id="hz">–</b></div>
     <div class="row"><span>Antwortzeit</span><b id="lat">–</b></div>
   </div>
@@ -252,38 +253,53 @@ class CarlyLink {
   async open() {
     this.onStatus('Verbinde …');
     const g = await this.device.gatt.connect();
-    const pairs = this.good ? await this.channels(g).then(all => all.filter(x => x.w.uuid === this.good.w && x.n.uuid === this.good.n)) : await this.channels(g);
+    const pairs = await this.channels(g);
     if (!pairs.length) throw new Error('Kein passender Datenkanal gefunden. Bitte Protokoll schicken.');
     await this.probe(pairs);
     await this.init();
     this.running = true; this.loop();
   }
+  // Gespeicherter Treffer: wird beim naechsten Mal zuerst probiert
+  load() { try { return JSON.parse(localStorage.getItem('csb.channel')); } catch (e) { return null; } }
+  save(v) { try { if (v) localStorage.setItem('csb.channel', JSON.stringify(v)); else localStorage.removeItem('csb.channel'); } catch (e) {} }
   // Findet heraus, welcher Kanal antwortet. Gesendet werden nur Abfragen aus der Erlaubt-Liste.
   async probe(pairs) {
-    this.probing = true;
-    for (const { w, n } of pairs) {
-      this.ch = w;
-      this.log('Kanal: senden ' + w.uuid.slice(0, 8) + ', empfangen ' + n.uuid.slice(0, 8));
-      try {
-        n.oncharacteristicvaluechanged = e => this.rx(e.target.value);
-        await n.startNotifications();
-      } catch (e) { this.log('Empfang nicht möglich'); continue; }
-      await new Promise(r => setTimeout(r, 500));
+    const good = this.good || this.load(), tries = [];
+    if (good) {
+      const p = pairs.find(x => x.w.uuid === good.w && x.n.uuid === good.n);
+      if (p) tries.push({ ...p, mode: good.mode, end: good.end, cmd: good.cmd, saved: true });
+    }
+    for (const end of ['\r', '\r\n']) for (const p of pairs) {
       const modes = [];
-      if (w.properties.writeWithoutResponse) modes.push('ohne Bestätigung');
-      if (w.properties.write) modes.push('mit Bestätigung');
-      for (const mode of modes) for (const cmd of ['ATI', 'ATZ']) {
-        this.mode = mode; this.log('Test: ' + cmd + ' ' + mode);
-        try {
-          const r = await this.send(cmd, 2500);
-          this.log('Antwort: ' + r.trim().replace(/[\r\n]+/g, ' | '));
-          this.probing = false; this.good = { w: w.uuid, n: n.uuid }; return;
-        } catch (e) { this.log(String(e && e.message || e)); }
+      if (p.w.properties.writeWithoutResponse) modes.push('ohne Bestätigung');
+      if (p.w.properties.write) modes.push('mit Bestätigung');
+      for (const mode of modes) for (const cmd of ['ATI', 'ATZ']) tries.push({ ...p, mode, end, cmd });
+    }
+    this.probing = true;
+    const listening = new Set();
+    let i = 0;
+    for (const t of tries) {
+      if (!this.wanted || !this.device.gatt.connected) break;
+      this.onStatus(t.saved ? 'Gespeicherter Weg …' : `Suche Weg ${++i} von ${tries.length - (tries[0].saved ? 1 : 0)} …`);
+      this.ch = t.w; this.mode = t.mode; this.end = t.end;
+      this.log(`Test: ${t.cmd} ${t.mode}${t.end.length > 1 ? ' (CR+LF)' : ''}, senden ${t.w.uuid.slice(0, 8)}, empfangen ${t.n.uuid.slice(0, 8)}`);
+      try {
+        if (!listening.has(t.n)) {
+          t.n.oncharacteristicvaluechanged = e => this.rx(e.target.value);
+          await t.n.startNotifications(); listening.add(t.n);
+          await new Promise(r => setTimeout(r, 500));
+        }
+        const r = await this.send(t.cmd, t.cmd === 'ATZ' ? 3500 : 2500);
+        this.log('Antwort: ' + r.trim().replace(/[\r\n]+/g, ' | '));
+        this.probing = false; this.good = { w: t.w.uuid, n: t.n.uuid, mode: t.mode, end: t.end, cmd: t.cmd };
+        this.save(this.good); this.log('Weg gespeichert'); return;
+      } catch (e) {
+        this.log(String(e && e.message || e));
+        try { if (t.n.properties.read) { const v = await t.n.readValue(); if (v.byteLength) this.log('Gelesen: ' + this.hex(v)); } } catch (x) {}
       }
-      try { if (n.properties.read) this.log('Gelesen: ' + this.hex(await n.readValue())); } catch (e) {}
     }
     this.probing = false;
-    throw new Error('Kein Kanal antwortet. Bitte Protokoll schicken.');
+    throw new Error('Kein Weg hat geantwortet. Bitte Protokoll schicken.');
   }
   hex(view) { return [...new Uint8Array(view.buffer, view.byteOffset, view.byteLength)].map(b => b.toString(16).padStart(2, '0')).join(' '); }
   rx(view) {
@@ -295,7 +311,7 @@ class CarlyLink {
   async send(cmd, ms = 1500) {
     if (!ALLOWED.test(cmd)) throw new Error('Befehl gesperrt: ' + cmd);
     this.buf = '';
-    const data = new TextEncoder().encode(cmd + '\r');
+    const data = new TextEncoder().encode(cmd + (this.end || '\r'));
     let timer;
     const reply = new Promise((res, rej) => {
       this.waiter = r => { clearTimeout(timer); res(r); };
@@ -470,9 +486,9 @@ function describe(e) {
   return [e.name, e.message].filter(Boolean).join(': ') || JSON.stringify(e);
 }
 async function scan(all) {
-  link.device = null; link.good = null;
+  link.device = null;
   $('err').textContent = '';
-  log('Version 5: Suche gestartet' + (all ? ' (alle Geräte)' : ''));
+  log('Version 6: Suche gestartet' + (all ? ' (alle Geräte)' : ''));
   if (!navigator.bluetooth) { $('err').textContent = 'Dieser Browser kann kein Bluetooth. Auf dem iPhone bitte die App „Bluefy“ verwenden (Safari geht nicht).'; return; }
   setMode('real');
   try { await link.choose(all); }
@@ -488,6 +504,7 @@ async function scan(all) {
 $('scan').onclick = () => scan(false);
 $('scanAll').onclick = () => scan(true);
 $('disc').onclick = () => { link.close(); setMode('sim'); $('err').textContent = ''; };
+$('forget').onclick = () => { link.good = null; link.save(null); log('Gespeicherter Weg gelöscht'); };
 $('copy').onclick = async () => { try { await navigator.clipboard.writeText(lines.join('\n')); $('copy').textContent = 'Kopiert'; } catch (e) { $('copy').textContent = 'Bitte Text unten markieren'; } };
 const gas = $('gas'), press = v => e => { e.preventDefault(); sim.held = v; sim.auto = false; };
 gas.addEventListener('pointerdown', press(true));
