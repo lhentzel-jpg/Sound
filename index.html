@@ -223,54 +223,71 @@ class CarlyLink {
     this.log = log; this.onData = onData; this.onStatus = onStatus;
     this.buf = ''; this.waiter = null; this.running = false; this.wanted = false; this.device = null;
   }
+  // Nur bekannte serielle Datenkanaele von OBD-Adaptern. Keine Update-/Firmware-Dienste.
+  static SERVICES = [CarlyLink.SERVICE, '0000fff0-0000-1000-8000-00805f9b34fb', '000018f0-0000-1000-8000-00805f9b34fb',
+    'e7810a71-73ae-499d-8c15-faa9aef0c3f2', '49535343-fe7d-4ae5-8fa9-9fafd205e455', '6e400001-b5a3-f393-e0a9-e50e24dcca9e',
+    '0000abf0-0000-1000-8000-00805f9b34fb'];
   async choose(all) {
-    const o = all ? { acceptAllDevices: true, optionalServices: [CarlyLink.SERVICE] }
-      : { filters: [{ namePrefix: 'Carly' }], optionalServices: [CarlyLink.SERVICE] };
+    const o = all ? { acceptAllDevices: true, optionalServices: CarlyLink.SERVICES }
+      : { filters: [{ namePrefix: 'Carly' }], optionalServices: CarlyLink.SERVICES };
     this.device = await navigator.bluetooth.requestDevice(o);
     this.log('Gerät gewählt: ' + this.device.name);
     this.device.addEventListener('gattserverdisconnected', () => { this.log('Bluetooth-Verbindung wurde getrennt'); this.lost(); });
     this.wanted = true;
     await this.open();
   }
+  // Alle Paare (Senden, Empfangen) je Dienst auflisten
+  async channels(g) {
+    const pairs = [];
+    for (const id of CarlyLink.SERVICES) {
+      let chars;
+      try { chars = await (await g.getPrimaryService(id)).getCharacteristics(); } catch (e) { continue; }
+      this.log('Dienst ' + id.slice(0, 8));
+      for (const c of chars) this.log('  Merkmal ' + c.uuid.slice(0, 8) + ': ' + ['read','write','writeWithoutResponse','notify','indicate'].filter(k => c.properties[k]).join(','));
+      for (const w of chars.filter(c => c.properties.write || c.properties.writeWithoutResponse))
+        for (const n of chars.filter(c => c.properties.notify || c.properties.indicate)) pairs.push({ w, n });
+    }
+    return pairs;
+  }
   async open() {
     this.onStatus('Verbinde …');
     const g = await this.device.gatt.connect();
-    let svc;
-    try { svc = await g.getPrimaryService(CarlyLink.SERVICE); }
-    catch (e) { throw new Error('Der erwartete Bluetooth-Dienst FFE0 fehlt. Dieses Gerät spricht nicht wie angenommen.'); }
-    this.ch = await svc.getCharacteristic(CarlyLink.CHAR);
-    const pr = this.ch.properties;
-    this.log(`FFE1: write=${pr.write} writeNoResp=${pr.writeWithoutResponse} notify=${pr.notify}`);
-    this.ch.oncharacteristicvaluechanged = e => this.rx(e.target.value);
-    await this.ch.startNotifications();
-    await new Promise(r => setTimeout(r, 800));
-    await this.probe(svc);
+    const pairs = this.good ? await this.channels(g).then(all => all.filter(x => x.w.uuid === this.good.w && x.n.uuid === this.good.n)) : await this.channels(g);
+    if (!pairs.length) throw new Error('Kein passender Datenkanal gefunden. Bitte Protokoll schicken.');
+    await this.probe(pairs);
     await this.init();
     this.running = true; this.loop();
   }
-  // Findet heraus, auf welche Sendeart der Adapter antwortet. Nur Abfragen aus der Erlaubt-Liste.
-  async probe(svc) {
+  // Findet heraus, welcher Kanal antwortet. Gesendet werden nur Abfragen aus der Erlaubt-Liste.
+  async probe(pairs) {
     this.probing = true;
-    const pr = this.ch.properties, modes = [];
-    if (pr.writeWithoutResponse) modes.push('ohne Bestätigung');
-    if (pr.write) modes.push('mit Bestätigung');
-    for (const mode of modes) for (const cmd of ['ATI', 'ATZ', 'AT@1']) {
-      this.mode = mode; this.log('Test: ' + cmd + ' ' + mode);
+    for (const { w, n } of pairs) {
+      this.ch = w;
+      this.log('Kanal: senden ' + w.uuid.slice(0, 8) + ', empfangen ' + n.uuid.slice(0, 8));
       try {
-        const r = await this.send(cmd, 3000);
-        this.log('Antwort: ' + r.trim().replace(/[\r\n]+/g, ' | '));
-        this.probing = false; return;
-      } catch (e) { this.log(String(e && e.message || e)); }
+        n.oncharacteristicvaluechanged = e => this.rx(e.target.value);
+        await n.startNotifications();
+      } catch (e) { this.log('Empfang nicht möglich'); continue; }
+      await new Promise(r => setTimeout(r, 500));
+      const modes = [];
+      if (w.properties.writeWithoutResponse) modes.push('ohne Bestätigung');
+      if (w.properties.write) modes.push('mit Bestätigung');
+      for (const mode of modes) for (const cmd of ['ATI', 'ATZ']) {
+        this.mode = mode; this.log('Test: ' + cmd + ' ' + mode);
+        try {
+          const r = await this.send(cmd, 2500);
+          this.log('Antwort: ' + r.trim().replace(/[\r\n]+/g, ' | '));
+          this.probing = false; this.good = { w: w.uuid, n: n.uuid }; return;
+        } catch (e) { this.log(String(e && e.message || e)); }
+      }
+      try { if (n.properties.read) this.log('Gelesen: ' + this.hex(await n.readValue())); } catch (e) {}
     }
     this.probing = false;
-    try {
-      for (const c of await svc.getCharacteristics())
-        this.log('Merkmal ' + c.uuid + ': ' + ['read','write','writeWithoutResponse','notify','indicate'].filter(k => c.properties[k]).join(','));
-    } catch (e) { this.log('Merkmale nicht lesbar'); }
-    throw new Error('Der Adapter antwortet auf keine Sendeart. Bitte Protokoll schicken.');
+    throw new Error('Kein Kanal antwortet. Bitte Protokoll schicken.');
   }
+  hex(view) { return [...new Uint8Array(view.buffer, view.byteOffset, view.byteLength)].map(b => b.toString(16).padStart(2, '0')).join(' '); }
   rx(view) {
-    if (this.probing) this.log('Empfangen: ' + [...new Uint8Array(view.buffer, view.byteOffset, view.byteLength)].map(b => b.toString(16).padStart(2, '0')).join(' '));
+    if (this.probing) this.log('Empfangen: ' + this.hex(view));
     this.buf += new TextDecoder().decode(view);
     const i = this.buf.indexOf('>');
     if (i >= 0 && this.waiter) { const r = this.buf.slice(0, i); this.buf = ''; const w = this.waiter; this.waiter = null; w(r); }
@@ -453,9 +470,9 @@ function describe(e) {
   return [e.name, e.message].filter(Boolean).join(': ') || JSON.stringify(e);
 }
 async function scan(all) {
-  link.device = null;
+  link.device = null; link.good = null;
   $('err').textContent = '';
-  log('Version 4: Suche gestartet' + (all ? ' (alle Geräte)' : ''));
+  log('Version 5: Suche gestartet' + (all ? ' (alle Geräte)' : ''));
   if (!navigator.bluetooth) { $('err').textContent = 'Dieser Browser kann kein Bluetooth. Auf dem iPhone bitte die App „Bluefy“ verwenden (Safari geht nicht).'; return; }
   setMode('real');
   try { await link.choose(all); }
