@@ -127,11 +127,13 @@ class EngineDSP {
       const q = this.pops[j], u = q.s / sr;
       if (u > 0.16) { this.pops.splice(j, 1); continue; }
       const att = Math.min(1, u / 0.003);
-      x += q.a * att * (Math.sin(2 * Math.PI * q.f * u * (1 - 1.2 * u)) * Math.exp(-u / 0.035) + this.rnd() * 1.3 * Math.exp(-u / 0.009));
+      x += q.a * att * (Math.sin(2 * Math.PI * q.f * u * (1 - 1.2 * u)) * Math.exp(-u / 0.04) // tiefer Schlag
+        + 0.9 * Math.sin(2 * Math.PI * q.f * 3.6 * u) * Math.exp(-u / 0.022) // hoerbarer Koerper
+        + this.rnd() * 3 * Math.exp(-u / 0.012)); // Knistern
       q.s++;
     }
     // Daempfung durch Karosserie: Tiefpass 520 Hz plus leichtes Droehnen bei 85 Hz
-    const a = 1 - Math.exp(-2 * Math.PI * 520 / sr);
+    const a = 1 - Math.exp(-2 * Math.PI * 1100 / sr);
     this.pl1 += a * (x - this.pl1); this.pl2 += a * (this.pl1 - this.pl2);
     const b = this.boom, w = 2 * Math.PI * 85 / sr, al = Math.sin(w) / 6, a0 = 1 + al;
     const o = (al / a0) * (this.pl2 - b.x2) + (2 * Math.cos(w) / a0) * b.y1 - ((1 - al) / a0) * b.y2;
@@ -141,7 +143,7 @@ class EngineDSP {
   static defaults() {
     return { cyl:4, fire:[0,.25,.5,.75], amp:[1,.93,.98,.9], res:[62,128,310], resG:[1.0,.7,.3],
       sub:.55, half:.22, noise:.12, rough:.10, bright:1, bass:.7, intensity:.65, aggr:.35, volume:.6, limit:.8,
-      depth:.6, rpmReact:.6, thrReact:.6, thrCurve:1, smooth:.5, idle:.4, maxRpm:6000, cLow:1, cMid:1, cHigh:1, popRate:.35, popLevel:.35 };
+      depth:.6, rpmReact:.6, thrReact:.6, thrCurve:1, smooth:.5, idle:.4, maxRpm:6000, cLow:1, cMid:1, cHigh:1, popRate:.35, popLevel:.5 };
   }
   setProfile(p) {
     this.p = Object.assign(EngineDSP.defaults(), p);
@@ -218,7 +220,9 @@ class EngineDSP {
       const idle = x < 0.08 ? 0.6 + 0.8 * p.idle : 1;
       const target = this.t.on * p.volume * load * idle;
       this.gain += (target - this.gain) * (1 - Math.exp(-1 / (sr * 0.06)));
-      z = Math.tanh(z * 0.9) * this.gain + this.popSample() * p.popLevel * p.volume * 0.55 * this.t.on;
+      const pop = this.popSample();
+      this.duck = Math.max(Math.min(1, Math.abs(pop) * 3), (this.duck || 0) * 0.9996); // Motor kurz zuruecknehmen
+      z = Math.tanh(z * 0.9) * this.gain * (1 - 0.72 * Math.min(1, this.duck * p.popLevel * 2)) + Math.tanh(pop * 2.5) * p.popLevel * p.volume * 2.4 * this.t.on;
       out[i] = Math.max(-p.limit, Math.min(p.limit, z));
     }
   }
@@ -626,7 +630,7 @@ function describe(e) {
 async function scan(all) {
   link.device = null;
   $('err').textContent = '';
-  log('Version 9: Suche gestartet' + (all ? ' (alle Geräte)' : ''));
+  log('Version 10: Suche gestartet' + (all ? ' (alle Geräte)' : ''));
   if (!navigator.bluetooth) { $('err').textContent = 'Dieser Browser kann kein Bluetooth. Auf dem iPhone bitte die App „Bluefy“ verwenden (Safari geht nicht).'; return; }
   setMode('real');
   try { await link.choose(all); }
