@@ -352,7 +352,9 @@ class CarlyLink {
       this.log(`Test: ${t.cmd} ${t.mode}${t.end.length > 1 ? ' (CR+LF)' : ''}, senden ${t.w.uuid.slice(0, 8)}, empfangen ${t.n.uuid.slice(0, 8)}`);
       try {
         if (!listening.has(t.n)) {
-          t.n.oncharacteristicvaluechanged = e => this.rx(e.target.value);
+          // Bluefy meldet Daten nur ueber addEventListener. Gleiche Funktion = wird nicht doppelt registriert.
+          this.handler = this.handler || (e => this.rx(e.target.value));
+          t.n.addEventListener('characteristicvaluechanged', this.handler);
           await t.n.startNotifications(); listening.add(t.n);
           await new Promise(r => setTimeout(r, 500));
         }
@@ -630,7 +632,7 @@ function describe(e) {
 async function scan(all) {
   link.device = null;
   $('err').textContent = '';
-  log('Version 10: Suche gestartet' + (all ? ' (alle Geräte)' : ''));
+  log('Version 11: Suche gestartet' + (all ? ' (alle Geräte)' : ''));
   if (!navigator.bluetooth) { $('err').textContent = 'Dieser Browser kann kein Bluetooth. Auf dem iPhone bitte die App „Bluefy“ verwenden (Safari geht nicht).'; return; }
   setMode('real');
   try { await link.choose(all); }
