@@ -70,6 +70,11 @@ details summary{cursor:pointer;padding:4px 0}
 </section>
 <section id="set">
   <div class="card">
+    <label>Latenzausgleich: <b id="latv"></b><input type="range" id="latency" min="0" max="400" step="1"></label>
+    <button id="measure" class="pri">Latenz automatisch messen</button>
+    <div id="mres" class="mut"></div>
+    <p class="mut">Für die Messung: Ton über das Autoradio, Motor aus, ruhig, Radio auf normale Lautstärke, Mikrofon erlauben.</p>
+    <p class="mut">Gemessene Verzögerung deines Audioausgangs. Kommt der Ton zu spät: höher. Eilt er voraus oder schiesst er beim Schalten über: tiefer. 0 = aus.</p>
     <label>Maximale Ausgabe (Schutz)<input type="range" data-k="limit" min="0.2" max="0.95" step="0.01"></label>
     <label><input type="checkbox" id="awake" checked> Bildschirm anlassen (Sound stoppt sonst beim Sperren)</label>
     <p class="mut">Audioausgang: Im Kontrollzentrum des iPhones Autoradio, CarPlay oder AUX wählen. Lautstärke am Radio vorsichtig erhöhen, Warnsignale müssen hörbar bleiben. Nicht während der Fahrt bedienen.</p>
@@ -112,7 +117,8 @@ class EngineDSP {
   }
   render(out) {
     const p = this.p, sr = this.sr, n = out.length, dt = n / sr;
-    const tauR = (0.03 + 0.25 * (1 - p.rpmReact)) * (0.6 + p.smooth);
+    let tauR = (0.03 + 0.25 * (1 - p.rpmReact)) * (0.6 + p.smooth);
+    if (this.t.sync) tauR = Math.min(tauR, 0.05); // Echtbetrieb mit Latenzausgleich: kaum nachziehen
     const tauT = 0.03 + 0.3 * (1 - p.thrReact);
     const rpm0 = this.rpm, thr0 = this.thr;
     const goal = Math.min(this.t.rpm, p.maxRpm);
@@ -200,20 +206,33 @@ function supported(base, bytes) {
 // Glaettet und extrapoliert die Drehzahl zwischen zwei Messwerten (max. 150 ms voraus)
 class RpmFilter {
   constructor() { this.reset(); }
-  reset() { this.v = null; this.t = 0; this.slope = 0; this.rejected = null; }
+  reset() { this.v = null; this.t = 0; this.hist = []; this.slope = 0; this.rejected = null; }
   push(v, t) {
     if (!(v >= 0 && v <= 8000)) return false;
     if (this.v !== null) {
-      const d = Math.max(0.02, (t - this.t) / 1000), s = (v - this.v) / d;
-      if (Math.abs(s) > 15000 && this.rejected === null) { this.rejected = v; return false; } // einzelner Ausreisser
-      this.slope = d < 1 ? this.slope * 0.4 + s * 0.6 : 0;
+      const d = Math.max(0.02, (t - this.t) / 1000);
+      if (Math.abs(v - this.v) / d > 15000 && this.rejected === null) { this.rejected = v; return false; } // einzelner Ausreisser
     }
-    this.rejected = null; this.v = v; this.t = t; return true;
+    this.rejected = null; this.v = v; this.t = t;
+    // Steigung als Ausgleichsgerade ueber die letzten 350 ms
+    this.hist.push([t / 1000, v]);
+    while (this.hist.length > 2 && (t / 1000 - this.hist[0][0] > 0.3)) this.hist.shift();
+    const n = this.hist.length, mt = this.hist.reduce((a, h) => a + h[0], 0) / n, mv = this.hist.reduce((a, h) => a + h[1], 0) / n;
+    let num = 0, den = 0;
+    for (const [x, y] of this.hist) { num += (x - mt) * (y - mv); den += (x - mt) ** 2; }
+    this.slope = den > 0 && t / 1000 - this.hist[0][0] < 1 ? num / den : 0;
+    return true;
   }
-  value(t) {
+  // lead = Sekunden, die vorausgerechnet werden (Tonausgabe + Uebertragung)
+  value(t, lead = 0) {
     if (this.v === null || t - this.t > 1200) return null; // veraltet: nie eingefrorene Drehzahl verwenden
-    const a = Math.min(0.15, (t - this.t) / 1000);
-    return Math.max(0, Math.min(8000, this.v + this.slope * a * 0.7));
+    const ahead = Math.min(0.5, Math.min(0.2, (t - this.t) / 1000) + lead);
+    const slope = Math.abs(this.slope) < 150 ? 0 : this.slope; // Leerlaufzittern nicht verstaerken
+    // Neueste Messung bremst: wenn die Steigung nachlaesst oder dreht (Schalten), weniger vorausrechnen
+    const h = this.hist, k = h.length, last = k > 1 ? (h[k-1][1] - h[k-2][1]) / (h[k-1][0] - h[k-2][0]) : 0;
+    const calm = last * slope < 0 ? 0 : Math.min(1, Math.abs(last / (slope || 1)));
+    const delta = calm * Math.max(-800, Math.min(800, slope * ahead * 0.8));
+    return Math.max(0, Math.min(8000, this.v + delta));
   }
 }
 class CarlyLink {
@@ -373,6 +392,64 @@ class CarlyLink {
   close() { this.wanted = false; this.running = false; if (this.device && this.device.gatt.connected) this.device.gatt.disconnect(); this.onStatus('Getrennt'); }
 }
 
+// Latenzmessung: Piepser ausgeben, mit dem Mikrofon aufnehmen, Laufzeit per Kreuzkorrelation bestimmen
+function chirp(sr) {
+  const n = Math.round(sr * 0.03), t = new Float32Array(n);
+  for (let i = 0; i < n; i++) { const s = i / sr; t[i] = Math.sin(2 * Math.PI * (1200 * s + 0.5 * 80000 * s * s)) * Math.sin(Math.PI * i / n) ** 2; }
+  return t;
+}
+function findDelay(rec, tpl) {
+  let best = 0, at = -1, sum = 0, n = 0;
+  for (let i = 0; i + tpl.length < rec.length; i += 2) {
+    let c = 0; for (let j = 0; j < tpl.length; j += 2) c += rec[i + j] * tpl[j];
+    c = Math.abs(c); sum += c; n++; if (c > best) { best = c; at = i; }
+  }
+  return best > 8 * (sum / n) && best > 0.02 ? at : -1; // nur eindeutige Treffer
+}
+async function measureLatency(ac, progress) {
+  const session = t => { try { if (navigator.audioSession) navigator.audioSession.type = t; } catch (e) {} };
+  let stream, src, proc, mute;
+  try {
+    session('play-and-record');
+    const want = { echoCancellation: false, noiseSuppression: false, autoGainControl: false };
+    stream = await navigator.mediaDevices.getUserMedia({ audio: want });
+    try { // wenn moeglich das iPhone-Mikrofon nehmen, nicht die Freisprechanlage
+      const own = (await navigator.mediaDevices.enumerateDevices()).find(d => d.kind === 'audioinput' && /iphone/i.test(d.label));
+      if (own) { stream.getTracks().forEach(t => t.stop()); stream = await navigator.mediaDevices.getUserMedia({ audio: { ...want, deviceId: { exact: own.deviceId } } }); }
+    } catch (e) {}
+    await ac.resume();
+    await new Promise(r => setTimeout(r, 1200)); // Audioweg einschwingen lassen
+    const sr = ac.sampleRate, tpl = chirp(sr), size = 1024;
+    const buf = ac.createBuffer(1, tpl.length, sr); buf.getChannelData(0).set(tpl);
+    let rec = null;
+    src = ac.createMediaStreamSource(stream); proc = ac.createScriptProcessor(size, 1, 1); mute = ac.createGain(); mute.gain.value = 0;
+    proc.onaudioprocess = e => { if (rec) rec.push({ t: e.playbackTime - 2 * size / sr, d: e.inputBuffer.getChannelData(0).slice() }); };
+    src.connect(proc); proc.connect(mute); mute.connect(ac.destination);
+    const found = [];
+    for (let k = 1; k <= 5; k++) {
+      progress(`Messe … Ton ${k} von 5`);
+      rec = [];
+      const s = ac.createBufferSource(); s.buffer = buf; s.connect(ac.destination);
+      const t0 = ac.currentTime + 0.15; s.start(t0);
+      await new Promise(r => setTimeout(r, 1100));
+      const parts = rec; rec = null;
+      if (!parts.length) continue;
+      const all = new Float32Array(parts.length * size); parts.forEach((p, i) => all.set(p.d, i * size));
+      const at = findDelay(all, tpl);
+      const ms = (parts[0].t + at / sr - t0) * 1000;
+      if (at >= 0 && ms > 0 && ms < 700) found.push(ms);
+    }
+    found.sort((a, b) => a - b);
+    const mid = found[Math.floor(found.length / 2)], close = found.filter(v => Math.abs(v - mid) < 40);
+    if (close.length < 3) throw new Error('Töne nicht klar erkannt. Lauter stellen, Motor aus, ruhige Umgebung.');
+    return Math.round(mid);
+  } finally {
+    if (proc) { proc.onaudioprocess = null; proc.disconnect(); src.disconnect(); mute.disconnect(); }
+    if (stream) stream.getTracks().forEach(t => t.stop());
+    session('playback');
+  }
+}
+
 const $ = id => document.getElementById(id);
 const store = { get(k) { try { return JSON.parse(localStorage.getItem(k)); } catch (e) { return null; } },
   set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); return true; } catch (e) { return false; } } };
@@ -384,7 +461,7 @@ const PROFILES = {
 };
 const SLIDERS = [['bass','Bass'],['intensity','Klangintensität'],['aggr','Aggressivität'],['rpmReact','Drehzahlreaktion'],['thrReact','Gasreaktion'],['depth','Klangtiefe']];
 const ADV = [['idle','Leerlaufcharakter',0,1],['rough','Leerlauf-Unruhe',0,.4],['maxRpm','Maximale Sounddrehzahl',3000,7000],['thrCurve','Gasannahme (kleiner = direkter)',.4,2.5],['smooth','Sanfte Übergänge',0,1],['cLow','RPM-Kurve: Tonhöhe unten',.6,1.4],['cMid','RPM-Kurve: Tonhöhe Mitte',.6,1.4],['cHigh','RPM-Kurve: Tonhöhe oben',.6,1.4]];
-const edits = store.get('csb.edits') || {}, global_ = Object.assign({ volume:.6, limit:.8, profile:'deep' }, store.get('csb.global') || {});
+const edits = store.get('csb.edits') || {}, global_ = Object.assign({ volume:.6, limit:.8, profile:'deep', latency:207 }, store.get('csb.global') || {});
 if (!PROFILES[global_.profile]) global_.profile = 'deep';
 let P;
 function build() {
@@ -456,8 +533,25 @@ async function setOn(v) {
 }
 $('start').onclick = () => setOn(!on);
 
+$('measure').onclick = async () => {
+  const b = $('measure'), say = m => $('mres').textContent = m;
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) { say('Dieser Browser gibt das Mikrofon nicht frei. Bitte Regler von Hand einstellen.'); return; }
+  b.disabled = true;
+  try {
+    await setOn(false); await audio(); say('Mikrofon wird gestartet …');
+    const ms = await measureLatency(ac, say);
+    global_.latency = Math.min(400, ms); store.set('csb.global', global_); lat.value = global_.latency; showLat();
+    say('Gemessen und eingestellt: ' + ms + ' ms' + (ms > 400 ? ' (auf 400 ms begrenzt)' : ''));
+    log('Latenz gemessen: ' + ms + ' ms');
+  } catch (e) { say('Messung fehlgeschlagen: ' + ((e && e.message) || e)); log('Latenzmessung: ' + ((e && (e.name + ' ' + e.message)) || e)); }
+  b.disabled = false;
+};
+
 /* ---------- Daten: Simulation und Echtbetrieb sind getrennte Quellen ---------- */
 let mode = 'sim';
+const lat = $('latency'), showLat = () => $('latv').textContent = global_.latency + ' ms';
+lat.value = global_.latency; showLat();
+lat.oninput = () => { global_.latency = +lat.value; store.set('csb.global', global_); showLat(); };
 const real = { f:new RpmFilter(), spd:null, pedal:null, pedalT:0, tmp:null, min:100, max:0, count:0 };
 const sim = { rpm:850, spd:0, pedal:0, held:false, auto:false, t:0, testUntil:0 };
 const lines = [];
@@ -470,7 +564,7 @@ function setMode(m) {
   $('demoCtl').style.display = m === 'sim' ? '' : 'none';
 }
 const link = new CarlyLink(log, (pid, v, t, ms) => {
-  real.count++; $('lat').textContent = Math.round(ms) + ' ms';
+  real.count++; real.rtt = ms; $('lat').textContent = Math.round(ms) + ' ms';
   if (pid === '0C') real.f.push(v, t);
   else if (pid === '0D') real.spd = v;
   else if (pid === '05') real.tmp = v;
@@ -488,7 +582,7 @@ function describe(e) {
 async function scan(all) {
   link.device = null;
   $('err').textContent = '';
-  log('Version 6: Suche gestartet' + (all ? ' (alle Geräte)' : ''));
+  log('Version 8: Suche gestartet' + (all ? ' (alle Geräte)' : ''));
   if (!navigator.bluetooth) { $('err').textContent = 'Dieser Browser kann kein Bluetooth. Auf dem iPhone bitte die App „Bluefy“ verwenden (Safari geht nicht).'; return; }
   setMode('real');
   try { await link.choose(all); }
@@ -532,11 +626,11 @@ function tick() {
     sim.spd = Math.max(0, sim.spd + (p * 22 - 2 - sim.spd * .08) * dt);
     rpm = sim.rpm; pedal = sim.pedal; spd = sim.spd;
   } else {
-    rpm = real.f.value(now); spd = real.spd; tmp = real.tmp;
+    rpm = real.f.value(now, global_.latency ? global_.latency / 1000 + (real.rtt || 0) / 2000 + 0.05 : 0); spd = real.spd; tmp = real.tmp;
     pedal = now - real.pedalT < 1500 ? real.pedal : 0;
   }
   const live = rpm !== null && rpm > 200;
-  node && node.target({ rpm: live ? rpm : 850, thr: live ? pedal || 0 : 0, on: on && live ? 1 : 0 });
+  node && node.target({ rpm: live ? rpm : 850, thr: live ? pedal || 0 : 0, on: on && live ? 1 : 0, sync: mode === 'real' && global_.latency > 0 });
   $('rpm').textContent = rpm === null ? '–' : Math.round(rpm / 10) * 10;
   $('rbar').style.width = Math.min(100, (rpm || 0) / 65) + '%';
   $('spd').textContent = spd === null ? '–' : Math.round(spd) + ' km/h';
