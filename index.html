@@ -51,6 +51,7 @@ details summary{cursor:pointer;padding:4px 0}
     <div id="sliders"></div>
     <details><summary>Erweiterte Einstellungen</summary><div id="adv"></div></details>
     <button id="test" class="pri">Sound testen (Hochdrehen)</button>
+    <button id="poptest">Blubbern anhören</button>
     <button id="save">Als eigenes Profil speichern</button>
     <button id="reset">Profil zurücksetzen</button>
     <div class="mut" id="saved"></div>
@@ -94,11 +95,53 @@ class EngineDSP {
     this.res = [0,1,2].map(() => ({ x1:0,x2:0,y1:0,y2:0,b0:0,a1:0,a2:0 }));
     this.lp1 = 0; this.lp2 = 0; this.low = 0; this.dc = 0; this.dcx = 0; this.nz = 0;
     this.setProfile(this.p);
+    // Blubbern im Schubbetrieb
+    this.pops = []; this.queue = []; this.clock = 0; this.armed = false; this.armAge = 9; this.lastBurst = -9; this.popSeen = 0;
+    this.pl1 = 0; this.pl2 = 0; this.boom = { x1:0, x2:0, y1:0, y2:0 };
+  }
+  burst() { // 3 bis 7 kleine Nachzuendungen in unregelmaessigem Abstand
+    let at = 0.08 + Math.abs(this.rnd()) * 0.15;
+    const n = 3 + Math.floor(Math.abs(this.rnd()) * 4.99);
+    for (let i = 0; i < n; i++) {
+      this.queue.push({ at: this.clock + at, a: (0.55 + 0.45 * Math.abs(this.rnd())) * (1 - 0.5 * i / n), f: 68 + Math.abs(this.rnd()) * 55 });
+      at += 0.055 + Math.abs(this.rnd()) * 0.17;
+    }
+  }
+  overrun(dt) {
+    const th = this.t.thr, p = this.p;
+    this.armAge += dt;
+    if (th > 0.35) { this.armed = true; this.armAge = 0; }
+    else if (this.armed && th < 0.12) { // Gas gerade losgelassen: nur einmal wuerfeln
+      this.armed = false;
+      if (this.armAge < 0.8 && this.t.rpm > 2500 && this.t.on && this.clock - this.lastBurst > 2.5 && Math.abs(this.rnd()) < p.popRate) { this.lastBurst = this.clock; this.burst(); }
+    }
+    if (th > 0.25) this.queue.length = 0; // wieder Gas: Blubbern bricht ab
+    if ((this.t.pop || 0) !== this.popSeen) { this.popSeen = this.t.pop; this.burst(); }
+  }
+  popSample() {
+    const sr = this.sr;
+    this.clock += 1 / sr;
+    while (this.queue.length && this.queue[0].at <= this.clock) { const q = this.queue.shift(); this.pops.push({ s: 0, a: q.a, f: q.f }); }
+    let x = 0;
+    for (let j = this.pops.length - 1; j >= 0; j--) {
+      const q = this.pops[j], u = q.s / sr;
+      if (u > 0.16) { this.pops.splice(j, 1); continue; }
+      const att = Math.min(1, u / 0.003);
+      x += q.a * att * (Math.sin(2 * Math.PI * q.f * u * (1 - 1.2 * u)) * Math.exp(-u / 0.035) + this.rnd() * 1.3 * Math.exp(-u / 0.009));
+      q.s++;
+    }
+    // Daempfung durch Karosserie: Tiefpass 520 Hz plus leichtes Droehnen bei 85 Hz
+    const a = 1 - Math.exp(-2 * Math.PI * 520 / sr);
+    this.pl1 += a * (x - this.pl1); this.pl2 += a * (this.pl1 - this.pl2);
+    const b = this.boom, w = 2 * Math.PI * 85 / sr, al = Math.sin(w) / 6, a0 = 1 + al;
+    const o = (al / a0) * (this.pl2 - b.x2) + (2 * Math.cos(w) / a0) * b.y1 - ((1 - al) / a0) * b.y2;
+    b.x2 = b.x1; b.x1 = this.pl2; b.y2 = b.y1; b.y1 = o;
+    return this.pl2 + o * 1.2;
   }
   static defaults() {
     return { cyl:4, fire:[0,.25,.5,.75], amp:[1,.93,.98,.9], res:[62,128,310], resG:[1.0,.7,.3],
       sub:.55, half:.22, noise:.12, rough:.10, bright:1, bass:.7, intensity:.65, aggr:.35, volume:.6, limit:.8,
-      depth:.6, rpmReact:.6, thrReact:.6, thrCurve:1, smooth:.5, idle:.4, maxRpm:6000, cLow:1, cMid:1, cHigh:1 };
+      depth:.6, rpmReact:.6, thrReact:.6, thrCurve:1, smooth:.5, idle:.4, maxRpm:6000, cLow:1, cMid:1, cHigh:1, popRate:.35, popLevel:.35 };
   }
   setProfile(p) {
     this.p = Object.assign(EngineDSP.defaults(), p);
@@ -121,6 +164,7 @@ class EngineDSP {
     if (this.t.sync) tauR = Math.min(tauR, 0.05); // Echtbetrieb mit Latenzausgleich: kaum nachziehen
     const tauT = 0.03 + 0.3 * (1 - p.thrReact);
     const rpm0 = this.rpm, thr0 = this.thr;
+    this.overrun(dt);
     const goal = Math.min(this.t.rpm, p.maxRpm);
     this.rpm += (goal - this.rpm) * (1 - Math.exp(-dt / tauR));
     this.thr += (Math.pow(this.t.thr, p.thrCurve) - this.thr) * (1 - Math.exp(-dt / tauT));
@@ -174,7 +218,7 @@ class EngineDSP {
       const idle = x < 0.08 ? 0.6 + 0.8 * p.idle : 1;
       const target = this.t.on * p.volume * load * idle;
       this.gain += (target - this.gain) * (1 - Math.exp(-1 / (sr * 0.06)));
-      z = Math.tanh(z * 0.9) * this.gain;
+      z = Math.tanh(z * 0.9) * this.gain + this.popSample() * p.popLevel * p.volume * 0.55 * this.t.on;
       out[i] = Math.max(-p.limit, Math.min(p.limit, z));
     }
   }
@@ -459,7 +503,7 @@ const PROFILES = {
   v8:   { name:'V8 Performance', cyl:8, fire:[0,.125,.25,.375,.5,.625,.75,.875], amp:[1,.45,.9,.95,.4,1,.5,.55], res:[50,98,390], resG:[1.3,1,.35], sub:.4, half:.5, noise:.16, rough:.2, bright:.95, bass:.85, aggr:.5, depth:.65 },
   custom: { name:'Custom' }
 };
-const SLIDERS = [['bass','Bass'],['intensity','Klangintensität'],['aggr','Aggressivität'],['rpmReact','Drehzahlreaktion'],['thrReact','Gasreaktion'],['depth','Klangtiefe']];
+const SLIDERS = [['bass','Bass'],['intensity','Klangintensität'],['aggr','Aggressivität'],['rpmReact','Drehzahlreaktion'],['thrReact','Gasreaktion'],['depth','Klangtiefe'], ['popRate','Blubbern: Häufigkeit'], ['popLevel','Blubbern: Lautstärke']];
 const ADV = [['idle','Leerlaufcharakter',0,1],['rough','Leerlauf-Unruhe',0,.4],['maxRpm','Maximale Sounddrehzahl',3000,7000],['thrCurve','Gasannahme (kleiner = direkter)',.4,2.5],['smooth','Sanfte Übergänge',0,1],['cLow','RPM-Kurve: Tonhöhe unten',.6,1.4],['cMid','RPM-Kurve: Tonhöhe Mitte',.6,1.4],['cHigh','RPM-Kurve: Tonhöhe oben',.6,1.4]];
 const edits = store.get('csb.edits') || {}, global_ = Object.assign({ volume:.6, limit:.8, profile:'deep', latency:207 }, store.get('csb.global') || {});
 if (!PROFILES[global_.profile]) global_.profile = 'deep';
@@ -582,7 +626,7 @@ function describe(e) {
 async function scan(all) {
   link.device = null;
   $('err').textContent = '';
-  log('Version 8: Suche gestartet' + (all ? ' (alle Geräte)' : ''));
+  log('Version 9: Suche gestartet' + (all ? ' (alle Geräte)' : ''));
   if (!navigator.bluetooth) { $('err').textContent = 'Dieser Browser kann kein Bluetooth. Auf dem iPhone bitte die App „Bluefy“ verwenden (Safari geht nicht).'; return; }
   setMode('real');
   try { await link.choose(all); }
@@ -604,6 +648,8 @@ const gas = $('gas'), press = v => e => { e.preventDefault(); sim.held = v; sim.
 gas.addEventListener('pointerdown', press(true));
 ['pointerup','pointercancel','pointerleave'].forEach(ev => gas.addEventListener(ev, press(false)));
 $('auto').onclick = () => { sim.auto = !sim.auto; sim.t = 0; };
+let popN = 0;
+$('poptest').onclick = async () => { await setOn(true); node.target({ pop: ++popN }); };
 $('test').onclick = async () => {
   if (mode !== 'sim') { $('saved').textContent = 'Test nur in der Simulation möglich.'; return; }
   await setOn(true); sim.testUntil = performance.now() + 5000;
