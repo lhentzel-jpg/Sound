@@ -208,17 +208,18 @@ class EngineDSP {
         y += o * p.resG[r] * 2.4;
       }
       const w = 2 * Math.PI * this.phase;
-      y += Math.sin(w * p.cyl) * p.sub * (0.25 + 0.35 * p.bass) * (1 - 0.5 * x);
-      y += Math.sin(w * p.cyl / 2) * p.half * (0.2 + 0.4 * p.depth);
-      y += this.nz * p.noise * th * (0.3 + x); // Ansauggeraeusch
-      const drive = 0.8 + p.aggr * (1.5 + 3 * x) + th * p.intensity * 1.5;
+      y += Math.sin(w * p.cyl) * p.sub * (0.25 + 0.35 * p.bass) * (1 - 0.15 * x);
+      y += Math.sin(w * p.cyl / 2) * p.half * (0.2 + 0.4 * p.depth) * (1 + 0.8 * x);
+      y += Math.sin(w * p.cyl / 4) * 0.4 * p.bass * (0.3 + x); // tiefes Grollen, wird oben staerker statt schwaecher
+      y += this.nz * p.noise * th * (0.3 + 0.4 * x); // Ansauggeraeusch
+      const drive = 0.8 + p.aggr * (1.5 + 1.2 * x) + th * p.intensity * 1.2; // weniger Verzerrung oben: klingt weniger kuenstlich
       y = Math.tanh(y * drive) / Math.tanh(drive * 0.8 + 0.4);
-      const cut = (220 + 2600 * x + 1500 * th + 1800 * p.aggr) * p.bright * (1.5 - p.depth);
+      const cut = (220 + 800 * x + 500 * th + 900 * p.aggr) * p.bright * (1.5 - p.depth); // oben dumpf, wie von hinten
       const a = 1 - Math.exp(-2 * Math.PI * Math.min(cut, sr * 0.4) / sr);
       this.lp1 += a * (y - this.lp1); this.lp2 += a * (this.lp1 - this.lp2);
       this.low += (2 * Math.PI * 120 / sr) * (this.lp2 - this.low);
-      let z = this.lp2 + this.low * p.bass * 1.4;
-      const load = (0.42 + 0.58 * th * (0.4 + 0.6 * p.intensity)) * (0.8 + 0.3 * x);
+      let z = this.lp2 + this.low * p.bass * (1.4 + 0.8 * x);
+      const load = (0.42 + 0.58 * th * (0.4 + 0.6 * p.intensity)) * (0.8 + 0.55 * x); // oben lauter, damit es trotz Daempfung druckvoll bleibt
       const idle = x < 0.08 ? 0.6 + 0.8 * p.idle : 1;
       const target = this.t.on * p.volume * load * idle;
       this.gain += (target - this.gain) * (1 - Math.exp(-1 / (sr * 0.06)));
