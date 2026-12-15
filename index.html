@@ -51,7 +51,7 @@ details summary{cursor:pointer;padding:4px 0}
     <div id="sliders"></div>
     <details><summary>Erweiterte Einstellungen</summary><div id="adv"></div></details>
     <button id="test" class="pri">Sound testen (Hochdrehen)</button>
-    <button id="poptest">Blubbern anhören</button>
+    <button id="poptest">Knallen anhören</button>
     <button id="save">Als eigenes Profil speichern</button>
     <button id="reset">Profil zurücksetzen</button>
     <div class="mut" id="saved"></div>
@@ -112,11 +112,15 @@ class EngineDSP {
   overrun(dt) {
     const th = this.t.thr, p = this.p;
     this.armAge += dt;
-    if (th > 0.35) { this.armed = true; this.armAge = 0; }
-    else if (this.armed && th < 0.12) { // Gas gerade losgelassen: nur einmal wuerfeln
-      this.armed = false;
-      if (this.armAge < 0.8 && this.t.rpm > 2500 && this.t.on && this.clock - this.lastBurst > 2.5 && Math.abs(this.rnd()) < p.popRate) { this.lastBurst = this.clock; this.burst(); }
-    }
+    if (th > 0.35) { this.armed = true; this.armAge = 0; this.off = 0; }
+    else if (this.armed && th < 0.12) {
+      if (!this.off) this.liftRpm = this.t.rpm;
+      this.off = (this.off || 0) + dt;
+      if (this.off > 0.55) { // Schaltpausen sind kuerzer und loesen nichts aus
+        this.armed = false;
+        if (this.armAge < 1.4 && this.t.rpm > 2500 && this.t.rpm > this.liftRpm - 700 && p.popLevel > 0 && this.t.on && this.clock - this.lastBurst > 2.5 && Math.abs(this.rnd()) < p.popRate) { this.lastBurst = this.clock; this.burst(); }
+      }
+    } else this.off = 0;
     if (th > 0.25) this.queue.length = 0; // wieder Gas: Blubbern bricht ab
     if ((this.t.pop || 0) !== this.popSeen) { this.popSeen = this.t.pop; this.burst(); }
   }
@@ -124,28 +128,28 @@ class EngineDSP {
     const sr = this.sr;
     this.clock += 1 / sr;
     while (this.queue.length && this.queue[0].at <= this.clock) { const q = this.queue.shift(); this.pops.push({ s: 0, a: q.a, f: q.f }); }
-    let x = 0;
+    let x = 0, m = 0;
+    const len = 0.012 + this.p.popLen * 0.06; // Laenge eines Knalls: 12 bis 72 ms
     for (let j = this.pops.length - 1; j >= 0; j--) {
       const q = this.pops[j], u = q.s / sr;
-      if (u > 0.16) { this.pops.splice(j, 1); continue; }
-      const att = Math.min(1, u / 0.003);
-      x += q.a * att * (Math.sin(2 * Math.PI * q.f * 0.8 * u * (1 - 1.2 * u)) * Math.exp(-u / 0.05) // tiefer Schlag (Bass)
-        + 0.3 * Math.sin(2 * Math.PI * q.f * 1.8 * u) * Math.exp(-u / 0.03) // nur wenig Koerper
-        + this.rnd() * 0.35 * Math.exp(-u / 0.012)); // kaum Knistern
+      if (u > len * 1.6) { this.pops.splice(j, 1); continue; }
+      const att = Math.min(1, u / 0.0015) * Math.min(1, (len * 1.6 - u) / 0.004);
+      x += q.a * att * (Math.sin(2 * Math.PI * q.f * u * (1 - 2 * u)) * Math.exp(-u / (len * 0.45)) + this.rnd() * 0.2 * Math.exp(-u / 0.004));
+      m += q.a * att * (Math.sin(2 * Math.PI * (2900 + q.f * 4) * u) + 0.7 * Math.sin(2 * Math.PI * (4300 + q.f * 7) * u)) * Math.exp(-u / 0.006);
       q.s++;
     }
-    // Von hinten, durch Karosserie gedaempft: Tiefpass 190 Hz plus Droehnen bei 75 Hz
-    const a = 1 - Math.exp(-2 * Math.PI * 190 / sr);
+    this.metal = m * this.p.popMetal * 0.11; // blechern, am Bass-Filter vorbei
+    const a = 1 - Math.exp(-2 * Math.PI * 170 / sr);
     this.pl1 += a * (x - this.pl1); this.pl2 += a * (this.pl1 - this.pl2);
-    const b = this.boom, w = 2 * Math.PI * 75 / sr, al = Math.sin(w) / 6, a0 = 1 + al;
+    const b = this.boom, w = 2 * Math.PI * 70 / sr, al = Math.sin(w) / 2.4, a0 = 1 + al;
     const o = (al / a0) * (this.pl2 - b.x2) + (2 * Math.cos(w) / a0) * b.y1 - ((1 - al) / a0) * b.y2;
     b.x2 = b.x1; b.x1 = this.pl2; b.y2 = b.y1; b.y1 = o;
-    return (this.pl2 + o * 1.6) * 1.6;
+    return (this.pl2 + o * 1.6) * (0.8 + 2.4 * this.p.popBass);
   }
   static defaults() {
     return { cyl:4, fire:[0,.25,.5,.75], amp:[1,.93,.98,.9], res:[62,128,310], resG:[1.0,.7,.3],
       sub:.55, half:.22, noise:.12, rough:.10, bright:1, bass:.7, intensity:.65, aggr:.35, volume:.6, limit:.8,
-      depth:.6, rpmReact:.6, thrReact:.6, thrCurve:1, smooth:.5, idle:.4, maxRpm:6000, cLow:1, cMid:1, cHigh:1, popRate:.35, popLevel:.5 };
+      depth:.6, rpmReact:.6, thrReact:.6, thrCurve:1, smooth:.5, idle:.4, maxRpm:6000, cLow:1, cMid:1, cHigh:1, popRate:.35, popLevel:.5, popBass:.7, popMetal:.3, popLen:.25 };
   }
   setProfile(p) {
     this.p = Object.assign(EngineDSP.defaults(), p);
@@ -170,13 +174,15 @@ class EngineDSP {
     const rpm0 = this.rpm, thr0 = this.thr;
     this.overrun(dt);
     const goal = Math.min(this.t.rpm, p.maxRpm);
-    this.rpm += (goal - this.rpm) * (1 - Math.exp(-dt / tauR));
+    const step = (goal - this.rpm) * (1 - Math.exp(-dt / tauR));
+    this.rpm += Math.max(-7000 * dt, Math.min(8000 * dt, step)); // keine Tonspruenge
     this.thr += (Math.pow(this.t.thr, p.thrCurve) - this.thr) * (1 - Math.exp(-dt / tauT));
     for (let i = 0; i < n; i++) {
       const k = i / n;
       const rpm = rpm0 + (this.rpm - rpm0) * k, th = thr0 + (this.thr - thr0) * k;
       const x = Math.min(1, Math.max(0, (rpm - 800) / 5200));
-      const cyc = Math.max(5, rpm * this.curve(rpm) / 120); // Arbeitsspiele pro Sekunde
+      const heard = rpm < 3000 ? rpm : 3000 + (rpm - 3000) * 0.7; // oben flachere Tonhoehe
+      const cyc = Math.max(5, heard * this.curve(rpm) / 120); // Arbeitsspiele pro Sekunde
       const prev = this.phase;
       this.phase += cyc / sr;
       const wrapped = this.phase >= 1;
@@ -185,15 +191,15 @@ class EngineDSP {
         const f = p.fire[c];
         const hit = wrapped ? (f > prev || f <= this.phase) : (f > prev && f <= this.phase);
         if (hit) {
-          const jit = 1 + this.rnd() * p.rough * (1.4 - x);
-          this.pulses.push({ age:0, a:p.amp[c] * jit, len: sr / (cyc * p.cyl) });
+          const jit = 1 + this.rnd() * (p.rough * (1.4 - x) + 0.12 * x);
+          this.pulses.push({ age: -Math.floor(Math.abs(this.rnd()) * 0.07 * sr / (cyc * p.cyl)), a:p.amp[c] * jit, len: sr / (cyc * p.cyl) });
         }
       }
       let ex = 0;
       for (let j = this.pulses.length - 1; j >= 0; j--) {
         const q = this.pulses[j], u = q.age / q.len;
         if (u > 2.2) { this.pulses.splice(j, 1); continue; }
-        const env = Math.min(1, u * (10 + 30 * p.aggr)) * Math.exp(-u * (3 + 2 * p.aggr));
+        const env = q.age < 0 ? 0 : Math.min(1, u * (10 + 30 * p.aggr), q.age / (0.0015 * sr)) * Math.exp(-u * (3 + 2 * p.aggr));
         ex += q.a * env; q.age++;
       }
       this.nz += 0.18 * (this.rnd() - this.nz);
@@ -201,6 +207,7 @@ class EngineDSP {
       // Gleichanteil entfernen
       this.dc = burn - this.dcx + 0.995 * this.dc; this.dcx = burn;
       let y = this.dc * 0.45;
+      const pure = 1 - 0.65 * x; // reine Sinustoene oben zuruecknehmen
       for (let r = 0; r < 3; r++) {
         const f = this.res[r];
         const o = f.b0 * (this.dc - f.x2) - f.a1 * f.y1 - f.a2 * f.y2;
@@ -208,11 +215,11 @@ class EngineDSP {
         y += o * p.resG[r] * 2.4;
       }
       const w = 2 * Math.PI * this.phase;
-      y += Math.sin(w * p.cyl) * p.sub * (0.25 + 0.35 * p.bass) * (1 - 0.15 * x);
-      y += Math.sin(w * p.cyl / 2) * p.half * (0.2 + 0.4 * p.depth) * (1 + 0.8 * x);
-      y += Math.sin(w * p.cyl / 4) * 0.4 * p.bass * (0.3 + x); // tiefes Grollen, wird oben staerker statt schwaecher
-      y += this.nz * p.noise * th * (0.3 + 0.4 * x); // Ansauggeraeusch
-      const drive = 0.8 + p.aggr * (1.5 + 1.2 * x) + th * p.intensity * 1.2; // weniger Verzerrung oben: klingt weniger kuenstlich
+      y += Math.sin(w * p.cyl) * p.sub * (0.25 + 0.35 * p.bass) * (1 - 0.15 * x) * pure;
+      y += Math.sin(w * p.cyl / 2) * p.half * (0.2 + 0.4 * p.depth) * (1 + 0.8 * x) * pure;
+      y += Math.sin(w * p.cyl / 4) * 0.4 * p.bass * (0.3 + x) * pure; // tiefes Grollen, wird oben staerker statt schwaecher
+      y += this.nz * p.noise * th * (0.3 + 1.2 * x); // Ansauggeraeusch
+      const drive = 0.8 + p.aggr * (1.3 - 0.4 * x) + th * p.intensity * (1.1 - 0.6 * x); // weniger Verzerrung oben: klingt weniger kuenstlich
       y = Math.tanh(y * drive) / Math.tanh(drive * 0.8 + 0.4);
       const cut = (220 + 800 * x + 500 * th + 900 * p.aggr) * p.bright * (1.5 - p.depth); // oben dumpf, wie von hinten
       const a = 1 - Math.exp(-2 * Math.PI * Math.min(cut, sr * 0.4) / sr);
@@ -222,10 +229,10 @@ class EngineDSP {
       const load = (0.42 + 0.58 * th * (0.4 + 0.6 * p.intensity)) * (0.8 + 0.55 * x); // oben lauter, damit es trotz Daempfung druckvoll bleibt
       const idle = x < 0.08 ? 0.6 + 0.8 * p.idle : 1;
       const target = this.t.on * p.volume * load * idle;
-      this.gain += (target - this.gain) * (1 - Math.exp(-1 / (sr * 0.06)));
+      this.gain += (target - this.gain) * (1 - Math.exp(-1 / (sr * 0.03)));
       const pop = this.popSample();
-      this.duck = Math.max(Math.min(1, Math.abs(pop) * 3), (this.duck || 0) * 0.9996); // Motor kurz zuruecknehmen
-      z = Math.tanh(z * 0.9) * this.gain * (1 - 0.72 * Math.min(1, this.duck * p.popLevel * 2)) + Math.tanh(pop * 2.5) * p.popLevel * p.volume * 2.4 * this.t.on;
+      this.duck = Math.max(Math.min(1, Math.abs(pop)), (this.duck || 0) * 0.9996); // Motor kurz zuruecknehmen
+      z = Math.tanh(z * 0.9) * this.gain * (1 - 0.3 * Math.min(1, this.duck * p.popLevel * 2)) + (Math.tanh(pop * 2) + this.metal) * p.popLevel * p.volume * 2.4 * this.t.on;
       out[i] = Math.max(-p.limit, Math.min(p.limit, z));
     }
   }
@@ -234,7 +241,7 @@ class EngineDSP {
 </script>
 <script>
 // Nur-Lese-Zugriff: Jeder Befehl wird gegen diese Liste geprueft. Keine Schreib-/Codierbefehle moeglich.
-const ALLOWED = /^(ATZ|ATI|AT@1|ATE0|ATL0|ATS0|ATH0|ATTP0|ATSP0|ATDPN|ATRV|01(00|20|40|04|05|0C|0D|11|49)1?)$/;
+const ALLOWED = /^(ATZ|ATI|AT@1|ATAT2|ATE0|ATL0|ATS0|ATH0|ATTP0|ATSP0|ATDPN|ATRV|01(00|20|40|04|05|0C|0D|11|49)1?)$/;
 function parsePid(resp, pid) {
   const need = { '0C':2, '0D':1, '11':1, '49':1, '05':1, '04':1, '00':4, '20':4, '40':4 }[pid];
   const tag = '41' + pid;
@@ -285,12 +292,12 @@ class RpmFilter {
   // lead = Sekunden, die vorausgerechnet werden (Tonausgabe + Uebertragung)
   value(t, lead = 0) {
     if (this.v === null || t - this.t > 1200) return null; // veraltet: nie eingefrorene Drehzahl verwenden
-    const ahead = Math.min(0.8, Math.min(0.4, (t - this.t) / 1000) + lead);
+    const ahead = Math.min(0.6, Math.min(0.4, (t - this.t) / 1000) + lead);
     const slope = Math.abs(this.slope) < 150 ? 0 : this.slope; // Leerlaufzittern nicht verstaerken
     // Neueste Messung bremst: wenn die Steigung nachlaesst oder dreht (Schalten), weniger vorausrechnen
     const h = this.hist, k = h.length, last = k > 1 ? (h[k-1][1] - h[k-2][1]) / (h[k-1][0] - h[k-2][0]) : 0;
     const calm = last * slope < 0 ? 0 : Math.min(1, Math.abs(last / (slope || 1)));
-    const delta = calm * Math.max(-1200, Math.min(1200, slope * ahead * 0.8));
+    const delta = calm * Math.max(-200, Math.min(700, slope * ahead * 0.8));
     return Math.max(0, Math.min(8000, this.v + delta));
   }
   // Aktuelle Drehzahl-Steigung (U/min pro Sekunde); 0 wenn die letzte Messung zu alt ist
@@ -408,7 +415,7 @@ class CarlyLink {
   async init() {
     const say = async (c, ms) => { const r = await this.send(c, ms); this.log(c + ' → ' + r.trim().replace(/[\r\n]+/g, ' | ')); return r; };
     await say('ATZ', 5000);
-    for (const c of ['ATE0', 'ATL0', 'ATS0', 'ATH0', 'ATI', 'AT@1']) await say(c);
+    for (const c of ['ATE0', 'ATL0', 'ATS0', 'ATH0', 'ATAT2', 'ATI', 'AT@1']) await say(c);
     if ((await say('ATTP0')).includes('?')) await say('ATSP0'); // TP0 speichert nichts im Adapter
     let first = null;
     for (let t = 1; t <= 3 && !first; t++) { // Steuergeraet braucht beim Start manchmal einen zweiten Anlauf
@@ -531,13 +538,15 @@ const PROFILES = {
   v8:   { name:'V8 Performance', cyl:8, fire:[0,.125,.25,.375,.5,.625,.75,.875], amp:[1,.45,.9,.95,.4,1,.5,.55], res:[50,98,390], resG:[1.3,1,.35], sub:.4, half:.5, noise:.16, rough:.2, bright:.95, bass:.85, aggr:.5, depth:.65 },
   custom: { name:'Custom' }
 };
-const SLIDERS = [['bass','Bass'],['intensity','Klangintensität'],['aggr','Aggressivität'],['rpmReact','Drehzahlreaktion'],['thrReact','Gasreaktion'],['depth','Klangtiefe'], ['popRate','Blubbern: Häufigkeit'], ['popLevel','Blubbern: Lautstärke']];
+const SLIDERS = [['bass','Bass'],['intensity','Klangintensität'],['aggr','Aggressivität'],['rpmReact','Drehzahlreaktion'],['thrReact','Gasreaktion'],['depth','Klangtiefe'], ['popLevel','Knallen: Lautstärke (ganz links = aus)'], ['popRate','Knallen: Häufigkeit'], ['popLen','Knallen: Länge'], ['popBass','Knallen: Bass'], ['popMetal','Knallen: Blech']];
 const ADV = [['idle','Leerlaufcharakter',0,1],['rough','Leerlauf-Unruhe',0,.4],['maxRpm','Maximale Sounddrehzahl',3000,7000],['thrCurve','Gasannahme (kleiner = direkter)',.4,2.5],['smooth','Sanfte Übergänge',0,1],['cLow','RPM-Kurve: Tonhöhe unten',.6,1.4],['cMid','RPM-Kurve: Tonhöhe Mitte',.6,1.4],['cHigh','RPM-Kurve: Tonhöhe oben',.6,1.4]];
+const POPS = ['popLevel','popRate','popLen','popBass','popMetal']; // gelten fuer alle Profile
 const edits = store.get('csb.edits') || {}, global_ = Object.assign({ volume:.6, limit:.8, profile:'deep', latency:207 }, store.get('csb.global') || {});
 if (!PROFILES[global_.profile]) global_.profile = 'deep';
 let P;
 function build() {
   P = Object.assign(EngineDSP.defaults(), PROFILES[global_.profile], edits[global_.profile], { volume:global_.volume, limit:global_.limit });
+  POPS.forEach(k => { if (global_[k] !== undefined) P[k] = global_[k]; });
   $('pname').textContent = PROFILES[global_.profile].name;
   document.querySelectorAll('input[data-k]').forEach(i => i.value = P[i.dataset.k]);
   node && node.profile(P);
@@ -555,7 +564,7 @@ $('profile').onchange = e => { global_.profile = e.target.value; store.set('csb.
 document.addEventListener('input', e => {
   const k = e.target.dataset && e.target.dataset.k; if (!k) return;
   const v = +e.target.value;
-  if (k === 'volume' || k === 'limit') { global_[k] = v; store.set('csb.global', global_); }
+  if (k === 'volume' || k === 'limit' || POPS.includes(k)) { global_[k] = v; store.set('csb.global', global_); }
   else (edits[global_.profile] = edits[global_.profile] || {})[k] = v;
   build();
 });
@@ -665,7 +674,7 @@ function describe(e) {
 async function scan(all) {
   link.device = null;
   $('err').textContent = '';
-  log('Version 13: Suche gestartet' + (all ? ' (alle Geräte)' : ''));
+  log('Version 14: Suche gestartet' + (all ? ' (alle Geräte)' : ''));
   if (!navigator.bluetooth) { $('err').textContent = 'Dieser Browser kann kein Bluetooth. Auf dem iPhone bitte die App „Bluefy“ verwenden (Safari geht nicht).'; return; }
   setMode('real');
   try { await link.choose(all); }
@@ -712,6 +721,8 @@ function tick() {
     rpm = sim.rpm; pedal = sim.pedal; spd = sim.spd;
   } else {
     rpm = real.f.value(now, global_.latency ? global_.latency / 1000 + (real.rtt || 0) / 2000 + 0.05 : 0); spd = real.spd; tmp = real.tmp;
+    // Fuss vom Gas (Schalten): nie ueber den letzten Messwert hinausrechnen
+    if (rpm !== null && real.pedal !== null && now - real.pedalT < 600 && real.pedal < 0.08) rpm = Math.min(rpm, real.f.v);
     if (real.f.v !== null) { const a = now - real.f.t; real.ageSum += a; real.ageN++; real.ageMax = Math.max(real.ageMax, a); }
     // Gas wird nur selten abgefragt: gemessenen Wert halten, aber Gasgeben/Gaswegnehmen sofort aus der Drehzahl-Steigung erkennen
     const sl = real.f.trend(now);
@@ -728,7 +739,7 @@ function tick() {
   $('thr').textContent = pedal === null ? '–' : Math.round(pedal * 100) + ' %';
   $('tmp').textContent = tmp === null ? '–' : tmp + ' °C' + (tmp < 60 ? ' (kalt, schonen)' : '');
 }
-setInterval(tick, 30);
+setInterval(tick, 16);
 build();
 
 </script>
