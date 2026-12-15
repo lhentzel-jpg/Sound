@@ -66,12 +66,14 @@ details summary{cursor:pointer;padding:4px 0}
     <button id="forget">Gespeicherten Verbindungsweg vergessen</button>
     <div class="row"><span>Messwerte pro Sekunde</span><b id="hz">–</b></div>
     <div class="row"><span>Antwortzeit</span><b id="lat">–</b></div>
+    <div class="row"><span>Drehzahl pro Sekunde</span><b id="rhz">–</b></div>
+    <div class="row"><span>Alter der Drehzahl</span><b id="age">–</b></div>
   </div>
   <div class="card"><b>Protokoll</b><button id="copy">Protokoll kopieren</button><pre id="log"></pre></div>
 </section>
 <section id="set">
   <div class="card">
-    <label>Latenzausgleich: <b id="latv"></b><input type="range" id="latency" min="0" max="400" step="1"></label>
+    <label>Latenzausgleich: <b id="latv"></b><input type="range" id="latency" min="0" max="800" step="1"></label>
     <button id="measure" class="pri">Latenz automatisch messen</button>
     <div id="mres" class="mut"></div>
     <p class="mut">Für die Messung: Ton über das Autoradio, Motor aus, ruhig, Radio auf normale Lautstärke, Mikrofon erlauben.</p>
@@ -127,18 +129,18 @@ class EngineDSP {
       const q = this.pops[j], u = q.s / sr;
       if (u > 0.16) { this.pops.splice(j, 1); continue; }
       const att = Math.min(1, u / 0.003);
-      x += q.a * att * (Math.sin(2 * Math.PI * q.f * u * (1 - 1.2 * u)) * Math.exp(-u / 0.04) // tiefer Schlag
-        + 0.9 * Math.sin(2 * Math.PI * q.f * 3.6 * u) * Math.exp(-u / 0.022) // hoerbarer Koerper
-        + this.rnd() * 3 * Math.exp(-u / 0.012)); // Knistern
+      x += q.a * att * (Math.sin(2 * Math.PI * q.f * 0.8 * u * (1 - 1.2 * u)) * Math.exp(-u / 0.05) // tiefer Schlag (Bass)
+        + 0.3 * Math.sin(2 * Math.PI * q.f * 1.8 * u) * Math.exp(-u / 0.03) // nur wenig Koerper
+        + this.rnd() * 0.35 * Math.exp(-u / 0.012)); // kaum Knistern
       q.s++;
     }
-    // Daempfung durch Karosserie: Tiefpass 520 Hz plus leichtes Droehnen bei 85 Hz
-    const a = 1 - Math.exp(-2 * Math.PI * 1100 / sr);
+    // Von hinten, durch Karosserie gedaempft: Tiefpass 190 Hz plus Droehnen bei 75 Hz
+    const a = 1 - Math.exp(-2 * Math.PI * 190 / sr);
     this.pl1 += a * (x - this.pl1); this.pl2 += a * (this.pl1 - this.pl2);
-    const b = this.boom, w = 2 * Math.PI * 85 / sr, al = Math.sin(w) / 6, a0 = 1 + al;
+    const b = this.boom, w = 2 * Math.PI * 75 / sr, al = Math.sin(w) / 6, a0 = 1 + al;
     const o = (al / a0) * (this.pl2 - b.x2) + (2 * Math.cos(w) / a0) * b.y1 - ((1 - al) / a0) * b.y2;
     b.x2 = b.x1; b.x1 = this.pl2; b.y2 = b.y1; b.y1 = o;
-    return this.pl2 + o * 1.2;
+    return (this.pl2 + o * 1.6) * 1.6;
   }
   static defaults() {
     return { cyl:4, fire:[0,.25,.5,.75], amp:[1,.93,.98,.9], res:[62,128,310], resG:[1.0,.7,.3],
@@ -282,14 +284,16 @@ class RpmFilter {
   // lead = Sekunden, die vorausgerechnet werden (Tonausgabe + Uebertragung)
   value(t, lead = 0) {
     if (this.v === null || t - this.t > 1200) return null; // veraltet: nie eingefrorene Drehzahl verwenden
-    const ahead = Math.min(0.5, Math.min(0.2, (t - this.t) / 1000) + lead);
+    const ahead = Math.min(0.8, Math.min(0.4, (t - this.t) / 1000) + lead);
     const slope = Math.abs(this.slope) < 150 ? 0 : this.slope; // Leerlaufzittern nicht verstaerken
     // Neueste Messung bremst: wenn die Steigung nachlaesst oder dreht (Schalten), weniger vorausrechnen
     const h = this.hist, k = h.length, last = k > 1 ? (h[k-1][1] - h[k-2][1]) / (h[k-1][0] - h[k-2][0]) : 0;
     const calm = last * slope < 0 ? 0 : Math.min(1, Math.abs(last / (slope || 1)));
-    const delta = calm * Math.max(-800, Math.min(800, slope * ahead * 0.8));
+    const delta = calm * Math.max(-1200, Math.min(1200, slope * ahead * 0.8));
     return Math.max(0, Math.min(8000, this.v + delta));
   }
+  // Aktuelle Drehzahl-Steigung (U/min pro Sekunde); 0 wenn die letzte Messung zu alt ist
+  trend(t) { return this.v !== null && t - this.t < 700 ? this.slope : 0; }
 }
 class CarlyLink {
   // Service/Characteristic stammen aus Drittquellen (OsmAnd-Issue #21441, obdentic), nicht von Carly.
@@ -426,16 +430,21 @@ class CarlyLink {
     this.onStatus('Verbunden');
   }
   async loop() {
-    const slow = ['0D', '05', '04'].filter(p => this.sup.has(p));
-    let n = 0, s = 0, errors = 0;
+    const slow = ['0D', '05'].filter(p => this.sup.has(p));
+    let n = 0, s = 0, errors = 0, rtt = 120;
     while (this.running) {
-      let pid = n % 2 === 0 || !this.pedal ? '0C' : this.pedal;
-      if (n % 12 === 11 && slow.length) pid = slow[s++ % slow.length];
+      // Die Drehzahl hat Vorrang, sie bestimmt den Ton. Gas nur jede N-te Abfrage:
+      // je langsamer der Adapter antwortet, desto seltener (die Gasstellung wird sonst aus der Drehzahl-Steigung geschaetzt).
+      const every = Math.max(3, Math.min(12, Math.round(rtt / 25)));
+      let pid = '0C';
+      if (this.pedal && n % every === every - 1) pid = this.pedal;
+      else if (slow.length && n % 24 === 11) pid = slow[s++ % slow.length];
       n++;
       try {
         const t0 = performance.now();
         const b = parsePid(await this.send('01' + pid + this.suffix), pid);
-        if (b) { errors = 0; this.onData(pid, DECODE[pid](b), performance.now(), performance.now() - t0); }
+        const now = performance.now();
+        if (b) { errors = 0; rtt += (now - t0 - rtt) * 0.2; this.onData(pid, DECODE[pid](b), now, now - t0); }
         else errors++;
       } catch (e) { errors++; this.log(e.message); }
       if (errors > 8) { this.log('Zu viele Fehler, Verbindung wird neu aufgebaut'); this.device.gatt.disconnect(); break; }
@@ -481,7 +490,7 @@ async function measureLatency(ac, progress) {
     } catch (e) {}
     await ac.resume();
     await new Promise(r => setTimeout(r, 1200)); // Audioweg einschwingen lassen
-    const sr = ac.sampleRate, tpl = chirp(sr), size = 1024;
+    const sr = ac.sampleRate, tpl = chirp(sr), size = 1024; // Fenster 1,7 s: auch langsame Bluetooth-Wege erfassen
     const buf = ac.createBuffer(1, tpl.length, sr); buf.getChannelData(0).set(tpl);
     let rec = null;
     src = ac.createMediaStreamSource(stream); proc = ac.createScriptProcessor(size, 1, 1); mute = ac.createGain(); mute.gain.value = 0;
@@ -493,13 +502,13 @@ async function measureLatency(ac, progress) {
       rec = [];
       const s = ac.createBufferSource(); s.buffer = buf; s.connect(ac.destination);
       const t0 = ac.currentTime + 0.15; s.start(t0);
-      await new Promise(r => setTimeout(r, 1100));
+      await new Promise(r => setTimeout(r, 1700));
       const parts = rec; rec = null;
       if (!parts.length) continue;
       const all = new Float32Array(parts.length * size); parts.forEach((p, i) => all.set(p.d, i * size));
       const at = findDelay(all, tpl);
       const ms = (parts[0].t + at / sr - t0) * 1000;
-      if (at >= 0 && ms > 0 && ms < 700) found.push(ms);
+      if (at >= 0 && ms > 0 && ms < 1300) found.push(ms);
     }
     found.sort((a, b) => a - b);
     const mid = found[Math.floor(found.length / 2)], close = found.filter(v => Math.abs(v - mid) < 40);
@@ -602,8 +611,8 @@ $('measure').onclick = async () => {
   try {
     await setOn(false); await audio(); say('Mikrofon wird gestartet …');
     const ms = await measureLatency(ac, say);
-    global_.latency = Math.min(400, ms); store.set('csb.global', global_); lat.value = global_.latency; showLat();
-    say('Gemessen und eingestellt: ' + ms + ' ms' + (ms > 400 ? ' (auf 400 ms begrenzt)' : ''));
+    global_.latency = Math.min(800, ms); store.set('csb.global', global_); lat.value = global_.latency; showLat();
+    say('Gemessen und eingestellt: ' + ms + ' ms' + (ms > 800 ? ' (auf 800 ms begrenzt)' : ''));
     log('Latenz gemessen: ' + ms + ' ms');
   } catch (e) { say('Messung fehlgeschlagen: ' + ((e && e.message) || e)); log('Latenzmessung: ' + ((e && (e.name + ' ' + e.message)) || e)); }
   b.disabled = false;
@@ -614,7 +623,7 @@ let mode = 'sim';
 const lat = $('latency'), showLat = () => $('latv').textContent = global_.latency + ' ms';
 lat.value = global_.latency; showLat();
 lat.oninput = () => { global_.latency = +lat.value; store.set('csb.global', global_); showLat(); };
-const real = { f:new RpmFilter(), spd:null, pedal:null, pedalT:0, tmp:null, min:100, max:0, count:0 };
+const real = { f:new RpmFilter(), spd:null, pedal:null, pedalT:0, tmp:null, min:100, max:0, count:0, rpmCount:0, ageSum:0, ageN:0, ageMax:0 };
 const sim = { rpm:850, spd:0, pedal:0, held:false, auto:false, t:0, testUntil:0 };
 const lines = [];
 function log(m) { lines.push(new Date().toLocaleTimeString('de-CH') + ' ' + m); if (lines.length > 300) lines.shift(); $('log').textContent = lines.join('\n'); }
@@ -627,7 +636,7 @@ function setMode(m) {
 }
 const link = new CarlyLink(log, (pid, v, t, ms) => {
   real.count++; real.rtt = ms; $('lat').textContent = Math.round(ms) + ' ms';
-  if (pid === '0C') real.f.push(v, t);
+  if (pid === '0C') { if (real.f.push(v, t)) real.rpmCount++; }
   else if (pid === '0D') real.spd = v;
   else if (pid === '05') real.tmp = v;
   if (pid === link.pedal) { // Ruhe- und Vollgaswert automatisch lernen
@@ -635,7 +644,18 @@ const link = new CarlyLink(log, (pid, v, t, ms) => {
     real.pedal = Math.max(0, Math.min(1, (v - real.min) / (real.max - real.min))); real.pedalT = t;
   }
 }, s => { $('stat').textContent = s; if (s !== 'Verbunden') { real.f.reset(); real.pedal = real.spd = real.tmp = null; } });
-setInterval(() => { $('hz').textContent = mode === 'real' ? real.count : '–'; real.count = 0; }, 1000);
+let diagN = 0;
+setInterval(() => {
+  const r = mode === 'real';
+  $('hz').textContent = r ? real.count : '–';
+  $('rhz').textContent = r ? real.rpmCount : '–';
+  if (r && real.ageN) {
+    const avg = Math.round(real.ageSum / real.ageN), mx = Math.round(real.ageMax);
+    $('age').textContent = avg + ' ms (max ' + mx + ')';
+    if (++diagN % 5 === 0 && link.running) log('Diagnose: ' + real.count + ' Abfragen/s, davon ' + real.rpmCount + ' Drehzahl, Antwort ' + Math.round(real.rtt || 0) + ' ms, Alter Ø ' + avg + ' / max ' + mx + ' ms, Audio ' + (ac ? Math.round(((ac.baseLatency || 0) + (ac.outputLatency || 0)) * 1000) : '–') + ' ms');
+  } else if (!r) $('age').textContent = '–';
+  real.count = real.rpmCount = real.ageSum = real.ageN = real.ageMax = 0;
+}, 1000);
 function describe(e) {
   if (e === undefined || e === null) return 'Browser nennt keinen Grund';
   if (typeof e !== 'object') return String(e);
@@ -644,7 +664,7 @@ function describe(e) {
 async function scan(all) {
   link.device = null;
   $('err').textContent = '';
-  log('Version 12: Suche gestartet' + (all ? ' (alle Geräte)' : ''));
+  log('Version 13: Suche gestartet' + (all ? ' (alle Geräte)' : ''));
   if (!navigator.bluetooth) { $('err').textContent = 'Dieser Browser kann kein Bluetooth. Auf dem iPhone bitte die App „Bluefy“ verwenden (Safari geht nicht).'; return; }
   setMode('real');
   try { await link.choose(all); }
@@ -691,7 +711,13 @@ function tick() {
     rpm = sim.rpm; pedal = sim.pedal; spd = sim.spd;
   } else {
     rpm = real.f.value(now, global_.latency ? global_.latency / 1000 + (real.rtt || 0) / 2000 + 0.05 : 0); spd = real.spd; tmp = real.tmp;
-    pedal = now - real.pedalT < 1500 ? real.pedal : 0;
+    if (real.f.v !== null) { const a = now - real.f.t; real.ageSum += a; real.ageN++; real.ageMax = Math.max(real.ageMax, a); }
+    // Gas wird nur selten abgefragt: gemessenen Wert halten, aber Gasgeben/Gaswegnehmen sofort aus der Drehzahl-Steigung erkennen
+    const sl = real.f.trend(now);
+    let pm = real.pedal !== null && now - real.pedalT < 3000 ? real.pedal : null;
+    const est = Math.max(0, Math.min(1, (sl - 150) / 1200));
+    if (sl < -400) pm = 0; else if (pm === null) pm = est; else if (sl > 400) pm = Math.max(pm, est);
+    pedal = pm;
   }
   const live = rpm !== null && rpm > 200;
   node && node.target({ rpm: live ? rpm : 850, thr: live ? pedal || 0 : 0, on: on && live ? 1 : 0, sync: mode === 'real' && global_.latency > 0 });
